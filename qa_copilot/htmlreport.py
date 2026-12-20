@@ -345,7 +345,7 @@ class ReportStore:
         if not RUN_ID.match(run_id):
             # The id arrives from a model. It names a file, so it must look
             # exactly like an id this class made and nothing else.
-            raise ValueError(f"{run_id!r} is not a run id")
+            raise ValueError(f"{run_id!r} is not a run id. Runs are listed by list_reports, or qa-copilot report --list")
         return self.root / "runs" / f"{run_id}.json"
 
     def save(

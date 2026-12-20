@@ -53,3 +53,26 @@ def test_no_prompt_asks_for_a_password():
     for spec in guide.PROMPTS:
         lowered = spec["text"].lower()
         assert "password" not in lowered or "do not ask" in lowered, spec["name"]
+
+
+def test_qa_copilot_on_its_own_says_what_to_type_next(tmp_path, capsys):
+    from qa_copilot.cli import main
+
+    assert main(["--config", str(tmp_path / "nothing"), "--state", str(tmp_path / "s")]) == 0
+    out = capsys.readouterr().out
+    assert "Nothing is set up" in out and "qa-copilot setup" in out
+
+
+def test_the_terminal_next_step_follows_where_things_stand():
+    assert guide.terminal_next_step(_state(apps=[]))[0] == "qa-copilot setup"
+    assert guide.terminal_next_step(_state(ready_accounts=[]))[0] == "qa-copilot setup"
+    assert guide.terminal_next_step(_state(has_run_before=False))[0] == "qa-copilot run my-test.txt"
+    assert "REVIEWER_USER" in guide.terminal_next_step(
+        _state(accounts_waiting_for_a_password=["REVIEWER_USER"]))[1]
+    assert guide.terminal_next_step(_state())[0].startswith("qa-copilot strength")
+
+
+def test_the_terminal_guide_names_accounts_never_secrets(copilot):
+    text = guide.render_for_terminal(guide.state_of(copilot))
+    assert "ADMIN_USER" in text
+    assert "Adm1n-Demo-Pass!" not in text and "secret://" not in text

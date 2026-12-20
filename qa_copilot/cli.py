@@ -866,13 +866,34 @@ def _version() -> str:
         return "unknown"
 
 
+def cmd_start(args) -> int:
+    """Where things stand and what to type next: what a bare qa-copilot shows."""
+    from qa_copilot.guide import render_for_terminal, state_of
+
+    try:
+        state = state_of(_copilot(args)) if Path(args.config).is_dir() else None
+    except Exception:  # noqa: BLE001 - a half-made setup still gets told where to go
+        state = None
+    print(render_for_terminal(state))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="qa-copilot", description="Secret-blind QA automation")
+    p = argparse.ArgumentParser(
+        prog="qa-copilot",
+        description="Secret-blind QA automation",
+        epilog="New here? Run qa-copilot on its own, or qa-copilot setup.",
+    )
+    if sys.version_info >= (3, 14):  # "did you mean run?" for a mistyped command
+        p.suggest_on_error = True
     p.add_argument("--config", default="config", help="config directory")
     p.add_argument("--state", default=".qa-copilot", help="state directory")
     p.add_argument("--version", action="version", version=f"qa-copilot {_version()}")
-    sub = p.add_subparsers(dest="command", required=True)
+    sub = p.add_subparsers(dest="command", metavar="COMMAND")
 
+    sub.add_parser(
+        "start", aliases=["guide"], help="where things stand and what to type next"
+    ).set_defaults(func=cmd_start)
     sub.add_parser("doctor", help="check the setup").set_defaults(func=cmd_doctor)
     sub.add_parser("environments", help="list environments").set_defaults(func=cmd_environments)
     sub.add_parser("schema", help="print the Test DSL JSON Schema").set_defaults(func=cmd_schema)
@@ -1064,6 +1085,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if not getattr(args, "func", None):
+        return cmd_start(args)
     return args.func(args)
 
 

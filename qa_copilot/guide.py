@@ -127,6 +127,10 @@ COMMANDS: list[tuple[str, str]] = [
 ]
 
 
+def state_of(copilot) -> dict[str, Any]:
+    return _state(copilot)
+
+
 def _state(copilot) -> dict[str, Any]:
     apps = sorted(copilot.config.environments)
     accounts = copilot.broker.list_identities()
@@ -175,6 +179,47 @@ def next_step(state: dict[str, Any]) -> str:
         "You are all set. Describe the next thing that should work, or ask "
         "\"would this test notice a bug?\" about one you rely on."
     )
+
+
+def terminal_next_step(state: dict[str, Any]) -> tuple[str, str]:
+    """The same next step, said as the command to type."""
+    if not state["apps"] or not state["ready_accounts"]:
+        return ("qa-copilot setup",
+                "opens a page in your browser for the app's address and its test accounts")
+    if not state["has_run_before"]:
+        return ("qa-copilot run my-test.txt",
+                "after writing what should work in my-test.txt, for example: "
+                "Log in as ADMIN_USER / Go to /users / Check the page says \"Users\"")
+    if state["accounts_waiting_for_a_password"]:
+        return ("qa-copilot setup",
+                f"to give {', '.join(state['accounts_waiting_for_a_password'])} a password")
+    return ("qa-copilot strength my-test.txt", "checks a test you rely on would notice a bug")
+
+
+def render_for_terminal(state: dict[str, Any] | None) -> str:
+    """What a person sees when they type qa-copilot on its own."""
+    lines = ["QA Copilot - tests written in plain English, without handing over passwords", ""]
+    if state is None:
+        lines += ["Nothing is set up in this folder yet.", ""]
+        state = {"apps": [], "ready_accounts": [], "accounts_waiting_for_a_password": [],
+                 "saved_tests": 0, "has_run_before": False}
+    else:
+        apps = ", ".join(state["apps"]) or "none yet"
+        ready = ", ".join(state["ready_accounts"]) or "none yet"
+        lines += [f"Apps:      {apps}", f"Accounts:  {ready}"]
+        if state["accounts_waiting_for_a_password"]:
+            lines.append(f"No password yet: {', '.join(state['accounts_waiting_for_a_password'])}")
+        lines.append("")
+    command, why = terminal_next_step(state)
+    lines += ["Next:", f"  {command}", f"    {why}", "", "Other things you can do:"]
+    width = max(len(c) for c, _ in COMMANDS)
+    lines += [f"  {c.ljust(width)}  {d}" for c, d in COMMANDS if c != command]
+    lines += [
+        f"  {'qa-copilot mcp-config'.ljust(width)}  use it from Claude instead, and just ask",
+        "",
+        "Every command: qa-copilot --help",
+    ]
+    return "\n".join(lines)
 
 
 def getting_started(copilot) -> dict[str, Any]:

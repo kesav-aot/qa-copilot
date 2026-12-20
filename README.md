@@ -172,7 +172,9 @@ of the page is the first thing they want afterwards. So it is the default:
   any field a secret was typed into, are masked.
 - **An HTML report after every run** — verdict, each step in plain words with
   its screenshot, and on a failure what went wrong and what the page said. It
-  is one self-contained file, so it can be attached to a ticket or sent on.
+  is one self-contained file (screenshots inside it, as JPEG to keep it small),
+  so it can be attached to a ticket or sent on. It shares the setup page's
+  look, works in light and dark mode, and opens on the failures.
 - **It reaches the person.** Started from the assistant, the report opens in
   the browser and the assistant is told to hand over its location every time.
   From the command line the path is printed; add `--open` to open it.
@@ -433,6 +435,7 @@ anything launches.
 ## CLI
 
 ```bash
+qa-copilot                              # where things stand and what to type next
 qa-copilot doctor                       # config, secrets and Playwright wiring
 qa-copilot identities --environment demo
 qa-copilot schema                       # the Test DSL JSON Schema
