@@ -100,8 +100,8 @@ Watch a browser sign in using a password that appears in no file you wrote.
 - **Found your error element too**, by signing in wrongly on purpose — so a bad
   password later fails in a second instead of timing out.
 - **Put the password in `.env` only**, `chmod 600`, already in `.gitignore`. The
-  config files hold a `secret://` *reference*, never a value. Add more accounts
-  by running `init` again.
+  config files hold a `secret://` *reference*, never a value. To add more
+  accounts, see below.
 
 ### If it cannot find the form
 
@@ -112,18 +112,36 @@ It tells you what it *did* find on the page. Common causes:
 | Sign-in is behind a "Log in" button | Give the address of the form itself, not the landing page |
 | A cookie banner covers the page | Dismiss it once in a normal browser, or give the direct form URL |
 | Username and password are on separate screens | Not supported by the wizard — that recipe needs writing by hand |
-| Single sign-on / an identity provider | Point `init` at the IdP's own login page, or use an API token account |
+| Single sign-on / an identity provider | Give the app's own address; setup follows the redirect to the sign-in page and back |
 
 ### Adding more accounts and environments
 
-Run `qa-copilot init` again. Each run adds one environment and one account. To
-add a second account to an existing environment, copy the block in
-`config/identities.yaml`, change the alias and the `secret://` paths, and add the
-matching lines to `.env`:
+`init` sets up one account at a time. For an app with several roles, use the
+setup page instead, which takes all of them in one visit:
 
+```bash
+qa-copilot setup
 ```
-secret://qa/viewer/password   →   QA_SECRET__QA__VIEWER__PASSWORD=...
-```
+
+(or ask the assistant to "open setup", which calls the `open_setup` tool).
+
+- **Several accounts at once.** Click *Add another account* for each role and pick its role with one click.
+  Each is proved by signing in and saved on its own, so one wrong password does
+  not lose the others. For formsflow the roles (Designer, Reviewer, Client,
+  Admin) are offered with the right abilities already ticked.
+- **More accounts later.** The page lists the apps you already have, each with
+  a place to add accounts. The sign-in form is already known, so only the
+  accounts are asked for.
+- **A second app that shares the sign-in** (single sign-on, such as formsflow's
+  web and BPM apps on one Keycloak). Setup notices that the new app signs in at
+  the same place as one you have, and offers *Use the same accounts as …*. One
+  click; nothing is typed again, and the accounts are proved by signing in to
+  the new app.
+- **A role with no account yet.** `qa-copilot roles add reviewer --environment
+  qa --can review_tasks` declares it, so tests can be written now and run once
+  someone adds the account.
+
+New accounts work immediately; nothing needs restarting.
 
 ---
 
@@ -160,7 +178,7 @@ be working:
 claude mcp add-json qa-copilot --scope user '{"command":"/path/to/QA Copilot/.venv/bin/qa-copilot-mcp", ...}'
 ```
 
-Then run `/mcp` inside Claude Code. You should see **qa-copilot** with 24 tools.
+Then run `/mcp` inside Claude Code. You should see **qa-copilot** with 25 tools.
 
 ### Which scope
 

@@ -48,6 +48,35 @@ Distinguish these carefully:
 
 Never claim a test passed unless `status` is exactly `passed`.
 
+## After a pass: would it notice a bug?
+
+A new test that passes has proved only that the app did not crash on the way
+through. When someone has just written a test, or asks whether a test is any
+good, call `check_test_strength` with the same text. It runs the test a few
+more times with something broken: the test (an account with fewer rights, a
+wrong expected text, a skipped step) and the app (each data request the page
+made answers with a server error, then with no data). It reports each as
+caught or **missed**. App breaks happen in the test browser, so they work on
+any web app and never reach its server.
+
+- Report the missed ones in plain words, each with the one-line fix it suggests
+  (usually one more `Check` line). Do not call a test weak in general terms.
+- A missed **app** break ("GET /api/orders answered with a server error") means
+  the test only checks things that are on the page whatever the data is, such
+  as a heading. Suggest checking a value that comes from that request.
+- It refuses tests that need approval (they change data) and tests that do not
+  pass as written. Say so rather than working around it.
+- It takes several runs, so offer it rather than running it after every test.
+
+## Tests with several people or apps
+
+The report labels each step with who did it and in which app, but only when a
+test has more than one of either. When a hand-over step fails, say whose step
+it was: "the reviewer could not see the task", not "step 9 failed". A `Wait up
+to ... refreshing the page` step that timed out usually means the other app or
+background job did not do its part in time. Quote how long it waited, and treat
+it as a candidate defect or an environment problem, not a selector problem.
+
 ## If something looks like a leak
 
 If any field in the report looks like a real credential, or the response is a

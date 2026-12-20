@@ -1,0 +1,7 @@
+{
+  "qa_copilot/identity/broker.py": 1.0,
+  "qa_copilot/policy/engine.py": 1.0,
+  "qa_copilot/sanitize/sanitizer.py": 1.0,
+  "qa_copilot/secrets/base.py": 1.0,
+  "qa_copilot/secrets/env.py": 1.0
+}

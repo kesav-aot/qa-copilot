@@ -1,0 +1,169 @@
+# A merged pull request with a release label becomes a published release.
+#
+# The label is the one human decision: release:patch, release:minor or
+# release:major. Everything after it is automatic, and only happens if every
+# gate in ci.yml passes on the merged code. A pull request with no release
+# label merges without releasing anything.
+#
+# What it publishes, all from the same commit and the same version:
+#   - a commit "Release vX.Y.Z" bumping the version in all four files, and its tag
+#   - the Python wheel and sdist, and the Claude Desktop extension (.mcpb)
+#   - build provenance attestations for each file (`gh attestation verify`)
+#   - a GitHub release with notes written from the merged PR titles
+#   - PyPI, through Trusted Publishing (no stored token), once the repository
+#     variable PUBLISH_TO_PYPI is set to true - see docs/RELEASING.md
+#   - the moving major tag (v0, v1, ...) that `uses: kesav-aot/qa-copilot@v0` follows
+#
+# It refuses to publish without a LICENSE file: without one the code is not
+# open source, whatever the README says.
+name: release on merge
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  decide:
+    if: >-
+      github.event.pull_request.merged == true && (
+        contains(github.event.pull_request.labels.*.name, 'release:patch') ||
+        contains(github.event.pull_request.labels.*.name, 'release:minor') ||
+        contains(github.event.pull_request.labels.*.name, 'release:major'))
+    runs-on: ubuntu-latest
+    outputs:
+      part: ${{ steps.part.outputs.part }}
+    steps:
+      - id: part
+        env:
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          # The biggest one wins if someone added two.
+          for p in major minor patch; do
+            if echo "$LABELS" | grep -q "\"release:$p\""; then echo "part=$p" >> "$GITHUB_OUTPUT"; exit 0; fi
+          done
+          exit 1
+
+  gates:
+    needs: decide
+    uses: ./.github/workflows/ci.yml
+    with:
+      # What actually landed on main - after a squash or rebase merge that is
+      # not the pull request's test-merge commit the event points at.
+      ref: ${{ github.event.pull_request.merge_commit_sha }}
+    permissions:
+      contents: read
+
+  release:
+    needs: [decide, gates]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write       # the release commit, the tag and the GitHub release
+      id-token: write       # Trusted Publishing to PyPI, and attestations
+      attestations: write
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+    steps:
+      # The commit the gates tested. If main has moved on since, the push
+      # below is refused as not a fast-forward and nothing is published.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+
+      - name: Refuse to publish code nobody may legally use
+        run: |
+          if ! ls LICENSE* >/dev/null 2>&1; then
+            echo "::error::There is no LICENSE file, so this is not open source yet. Add one (the owner's decision), then release again."
+            exit 1
+          fi
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Bump the version everywhere
+        id: bump
+        run: |
+          version=$(python scripts/bump_version.py --bump "${{ needs.decide.outputs.part }}")
+          python scripts/bump_version.py --check
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Releasing $version"
+
+      - name: Commit and tag
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Release v$VERSION"
+          git tag -a "v$VERSION" -m "QA Copilot v$VERSION"
+          git push origin HEAD:main "v$VERSION"
+
+      - name: Build the wheel, the sdist and the extension
+        run: |
+          python -m pip install --quiet build
+          # Python packages in their own folder: PyPI takes those and nothing else.
+          python -m build --outdir dist/python
+          python scripts/build_mcpb.py
+          python scripts/check_mcpb.py
+          ls -l dist dist/python
+
+      - name: Attest where each file came from
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/python/*.whl
+            dist/python/*.tar.gz
+            dist/*.mcpb
+
+      - name: Publish to PyPI
+        if: vars.PUBLISH_TO_PYPI == 'true'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/python
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          gh release create "v$VERSION" dist/python/*.whl dist/python/*.tar.gz dist/*.mcpb \
+            --title "QA Copilot v$VERSION" \
+            --generate-notes \
+            --notes "**Claude Desktop:** download the \`.mcpb\` below and drag it into Settings → Extensions. No terminal, no Python — it sets itself up on first run. [Instructions](https://github.com/${{ github.repository }}/blob/main/docs/INSTALL-DESKTOP.md)
+
+          **Pipelines:** \`uses: ${{ github.repository }}@v${VERSION%%.*}\` — see [docs/CI.md](https://github.com/${{ github.repository }}/blob/main/docs/CI.md).
+
+          Check a download came from this workflow: \`gh attestation verify <file> --repo ${{ github.repository }}\`"
+
+      - name: Move the major tag the GitHub Action follows
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          major="v${VERSION%%.*}"
+          git tag -f "$major" "v$VERSION"
+          git push -f origin "$major"
+
+  # Install what was just published, on a clean runner, and prove it starts.
+  smoke:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install from the release and run it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          gh release download "v$VERSION" --repo "${{ github.repository }}" --pattern "*.whl"
+          python -m pip install ./*.whl
+          qa-copilot --help > /dev/null
+          qa-copilot schema > /dev/null
+          python -c "import qa_copilot, importlib.metadata as m; assert m.version('qa-copilot') == '$VERSION'"

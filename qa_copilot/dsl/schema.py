@@ -113,6 +113,28 @@ class Authenticate(Base):
         return self
 
 
+class SwitchActor(Base):
+    """Act as someone who already signed in earlier in this test.
+
+    Their browser context is still open and still signed in, so nothing is
+    typed. Naming someone who has not signed in yet is an error, not a
+    silent sign-in: who is signed in should be visible in the test itself.
+    """
+
+    action: Literal["switch_actor"]
+    identity: str | None = Field(default=None, description="Identity alias, e.g. CLIENT_USER.")
+    capability: str | None = Field(
+        default=None,
+        description="Whoever signed in earlier in this test holding this capability.",
+    )
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> "SwitchActor":
+        if bool(self.identity) == bool(self.capability):
+            raise ValueError("switch_actor requires exactly one of identity/capability")
+        return self
+
+
 class Navigate(Base):
     action: Literal["navigate"]
     path: str = Field(description="Path relative to the environment base URL.")
@@ -196,7 +218,54 @@ class WaitFor(Base):
     action: Literal["wait_for"]
     target: Target | None = None
     url_contains: str | None = None
-    timeout_ms: int = Field(default=10_000, ge=100, le=120_000)
+    # Up to ten minutes: a change made in one application often reaches
+    # another through a background job, and that is what is being waited for.
+    timeout_ms: int = Field(default=10_000, ge=100, le=600_000)
+    reload_every_s: int | None = Field(
+        default=None,
+        ge=2,
+        le=120,
+        description=(
+            "Reload the page this often while waiting. For something that only "
+            "shows after a refresh - a task list, a dashboard fed by a job."
+        ),
+    )
+
+
+class UseEnvironment(Base):
+    """Carry on in another application: relative addresses and sign-ins now
+    use its address and its sign-in form.
+
+    The person stays the same and keeps their browser context, which is what
+    lets a single sign-on session carry across. Policy checks every
+    environment a plan names, not only the one it starts in.
+    """
+
+    action: Literal["use_environment"]
+    environment: str = Field(min_length=1, max_length=64)
+
+
+_VARIABLE = r"^[A-Za-z][A-Za-z0-9_]{0,31}$"
+
+
+class Remember(Base):
+    """Read a value off the page to use in a later step as ``{name}``.
+
+    For a submission number made in one app and looked up in another. The
+    value is page text, never a credential, and it passes through the
+    sanitiser like everything else.
+    """
+
+    action: Literal["remember"]
+    name: str = Field(pattern=_VARIABLE)
+    source: Literal["text", "number", "url_part"] = "text"
+    target: Target | None = None
+
+    @model_validator(mode="after")
+    def _needs_target(self) -> "Remember":
+        if self.source in {"text", "number"} and self.target is None:
+            raise ValueError(f"remember from {self.source!r} needs a target")
+        return self
 
 
 class SwitchWindow(Base):
@@ -264,6 +333,9 @@ class Assert(Base):
 Step = Annotated[
     Union[
         Authenticate,
+        SwitchActor,
+        UseEnvironment,
+        Remember,
         Navigate,
         Click,
         DoubleClick,
@@ -290,6 +362,23 @@ class TestPlan(Base):
     risk: Risk = Risk.LOW
     tags: list[str] = Field(default_factory=list)
     steps: list[Step] = Field(min_length=1)
+
+    def environments(self) -> list[str]:
+        """Every application this plan works in, the starting one first."""
+        seen = [self.environment]
+        for step in self.steps:
+            if step.action == "use_environment" and step.environment not in seen:
+                seen.append(step.environment)
+        return seen
+
+    def steps_with_environment(self) -> list[tuple[str, "Step"]]:
+        """Each step paired with the application it runs against."""
+        current, out = self.environment, []
+        for step in self.steps:
+            if step.action == "use_environment":
+                current = step.environment
+            out.append((current, step))
+        return out
 
     @field_validator("steps")
     @classmethod

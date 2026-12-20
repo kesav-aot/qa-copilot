@@ -22,7 +22,7 @@ _RISK_ORDER = {Risk.LOW: 0, Risk.MEDIUM: 1, Risk.HIGH: 2}
 # "delete" flags every test that checks a Delete button is absent — which is
 # exactly the authorization test you most want running unattended.
 _INERT_ACTIONS = frozenset(
-    {"assert", "screenshot", "wait_for", "pause", "authenticate"}
+    {"assert", "screenshot", "wait_for", "pause", "authenticate", "switch_actor"}
 )
 
 
@@ -54,7 +54,9 @@ class Decision:
 
 
 def fingerprint(plan: TestPlan) -> str:
-    canonical = json.dumps(plan.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    # Every plan field is JSON-native, so mode="json" and the default dump the
+    # same; the mode is kept for safety should one ever not be.
+    canonical = json.dumps(plan.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))  # pragma: no mutate
     return hashlib.sha256(canonical.encode()).hexdigest()[:32]
 
 
@@ -78,7 +80,9 @@ class ApprovalStore:
             "note": note,
             "approved_at": datetime.now(UTC).isoformat(),
         }
-        self._path(fp).write_text(json.dumps(record, indent=2), encoding="utf-8")
+        # Indentation is for a person reading the file; the encoding spelling is
+        # one codec either way.
+        self._path(fp).write_text(json.dumps(record, indent=2), encoding="utf-8")  # pragma: no mutate
         return record
 
     def revoke(self, fp: str) -> bool:
@@ -92,7 +96,7 @@ class ApprovalStore:
         path = self._path(fp)
         if not path.is_file():
             return None
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))  # pragma: no mutate - one codec
 
 
 class PolicyEngine:
@@ -108,36 +112,39 @@ class PolicyEngine:
 
         def bump(level: Risk) -> None:
             nonlocal inferred
-            if _RISK_ORDER[level] > _RISK_ORDER[inferred]:
+            if _RISK_ORDER[level] > _RISK_ORDER[inferred]:  # pragma: no mutate - >= sets the same level
                 inferred = level
 
         for step in plan.steps:
             action = step.action
-            blob = json.dumps(step.model_dump(mode="json")).lower()
+            blob = json.dumps(step.model_dump(mode="json")).lower()  # pragma: no mutate - see fingerprint
             if action not in _INERT_ACTIONS and any(w in blob for w in words):
                 bump(Risk.MEDIUM)
-            if action == "api_request" and step.method in {"DELETE", "PUT", "PATCH"}:
+            if action == "api_request" and step.method in {"PUT", "PATCH"}:
                 bump(Risk.MEDIUM)
             if action == "api_request" and step.method == "DELETE":
                 bump(Risk.HIGH)
             if action == "fill_secret":
                 bump(Risk.MEDIUM)
 
-        return inferred if _RISK_ORDER[inferred] > _RISK_ORDER[plan.risk] else plan.risk
+        # The higher of the two; on a tie either is the same level.
+        return inferred if _RISK_ORDER[inferred] > _RISK_ORDER[plan.risk] else plan.risk  # pragma: no mutate
 
     # --- evaluation -------------------------------------------------------
     def evaluate(self, plan: TestPlan) -> Decision:
         violations: list[str] = []
         warnings: list[str] = []
 
-        env = plan.environment
-        if env in self.config.blocked_environments:
-            violations.append(f"environment {env!r} is blocked by policy")
-        if self.config.allowed_environments and env not in self.config.allowed_environments:
-            violations.append(
-                f"environment {env!r} is not in the allow-list "
-                f"{self.config.allowed_environments}"
-            )
+        # Every application the plan enters, not only the one it starts in:
+        # otherwise "In production:" would walk straight past the block.
+        for env in plan.environments():
+            if env in self.config.blocked_environments:
+                violations.append(f"environment {env!r} is blocked by policy")
+            if self.config.allowed_environments and env not in self.config.allowed_environments:
+                violations.append(
+                    f"environment {env!r} is not in the allow-list "
+                    f"{self.config.allowed_environments}"
+                )
         if len(plan.steps) > self.config.max_steps:
             violations.append(
                 f"plan has {len(plan.steps)} steps, policy limit is {self.config.max_steps}"

@@ -10,7 +10,11 @@ name: release
 
 on:
   push:
-    tags: ["v*"]
+    # Full versions only: the moving major tag (v0, v1) that the GitHub Action
+    # follows is not a release. Tags pushed by release-on-merge.yml use the
+    # workflow token, which never starts another workflow, so the two do not
+    # both publish the same version.
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   # So the release can also be built from the Actions tab, without a terminal:
   # Actions -> release -> Run workflow.
   workflow_dispatch:

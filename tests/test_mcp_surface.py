@@ -37,7 +37,7 @@ def test_expected_tools_are_present():
         "list_test_cases", "analyze_test_case", "draft_plan_from_test_case",
         "save_test_plan", "list_test_plans", "get_test_plan", "run_test_suite",
         # MVP 3 — plain English
-        "get_phrasebook", "check_plain_test", "run_plain_test",
+        "get_phrasebook", "check_plain_test", "run_plain_test", "check_test_strength",
         # reports and skills
         "list_reports", "generate_report",
         "list_skills", "get_skill", "save_project_skill",
@@ -63,6 +63,8 @@ def test_only_the_writing_tools_are_marked_non_read_only():
         "run_test_plan",
         "run_test_suite",
         "run_plain_test",
+        # Runs a test several times in a browser, with changes to the test.
+        "check_test_strength",
         "save_test_plan",
         # Writes configuration and the secret store — via a page the human fills
         # in, not from anything the model passes. It takes no arguments at all.
@@ -109,6 +111,12 @@ def test_egress_guard_discards_a_leaked_secret(monkeypatch, tmp_path):
     out = mcp_server._safe({"oops": "leaky-secret-value"})
     assert "SECURITY_VIOLATION" in out
     assert "leaky-secret-value" not in out
+
+    # A password with a backslash: the guard once looked at repr() of the
+    # payload, where the backslash is doubled, and let it through.
+    sanitizer.registry().register("C:\\Users\\pa55-word")
+    out = mcp_server._safe({"nested": ["typed C:\\Users\\pa55-word"]})
+    assert "SECURITY_VIOLATION" in out
     sanitizer.registry().clear()
 
 
@@ -137,12 +145,14 @@ def test_the_documented_tool_count_matches_reality():
     # describing a stale connection, so this checks named staleness rather than
     # every digit followed by the word "tools".
     stale = {n: w for n, w in
-             {14: "fourteen", 17: "seventeen", 19: "nineteen", 20: "twenty", 24: "twenty-four"}.items()
+             {14: "fourteen", 17: "seventeen", 19: "nineteen", 20: "twenty", 24: "twenty-four",
+              25: "twenty-five"}.items()
              if n != actual}
 
     for name in ("README.md", "docs/CONNECT.md", "docs/MANUAL-TESTING.md"):
         text = (root / name).read_text()
-        current = {14: "fourteen", 17: "seventeen", 19: "nineteen", 20: "twenty", 24: "twenty-four"}[actual]
+        current = {14: "fourteen", 17: "seventeen", 19: "nineteen", 20: "twenty",
+                   24: "twenty-four", 25: "twenty-five"}[actual]
         assert f"{actual} tools" in text or f"{current} MCP tools" in text, (
             f"{name} never states the tool count"
         )

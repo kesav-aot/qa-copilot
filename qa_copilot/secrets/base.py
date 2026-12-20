@@ -10,13 +10,30 @@ the MCP response path ever touches ``reveal()``.
 from __future__ import annotations
 
 import abc
-import inspect
+import sys
 from dataclasses import dataclass, field
 
 from qa_copilot.sanitize import sanitizer
 
 # Modules allowed to call SecretValue.reveal(). Anything else raises.
 _TRUSTED_REVEAL_MODULES = ("qa_copilot.executor.",)
+
+# Frames that only pass a call along, and so are not "the caller": mutation
+# testing wraps every function in one of these. Skipping a frame never grants
+# anything - the next frame up must still be trusted.
+_PASS_THROUGH_MODULES = ("mutmut.",)
+
+
+def _caller_module() -> str:
+    """The module of the nearest frame outside this one and outside wrappers."""
+    # Any starting depth works: this module's own frames are skipped below.
+    frame = sys._getframe(1)  # pragma: no mutate
+    while frame is not None:
+        name = frame.f_globals.get("__name__", "")
+        if name != __name__ and not name.startswith(_PASS_THROUGH_MODULES):
+            return name
+        frame = frame.f_back
+    return ""  # pragma: no mutate - unreachable: some frame always called reveal()
 
 
 class SecretAccessViolation(RuntimeError):
@@ -38,8 +55,7 @@ class SecretValue:
         sanitizer.registry().register(self._value)
 
     def reveal(self) -> str:
-        caller = inspect.stack()[1]
-        module = caller.frame.f_globals.get("__name__", "")
+        module = _caller_module()
         if not module.startswith(_TRUSTED_REVEAL_MODULES):
             raise SecretAccessViolation(
                 f"module {module!r} is not permitted to reveal secret {self.alias!r}"

@@ -42,7 +42,11 @@ Admin can disable a user                                    PASSED  (1.2s)
 9. [Tests that change data](#9-tests-that-change-data)
 10. [Working with an AI assistant](#10-working-with-an-ai-assistant)
 11. [Turning your existing test cases into these](#11-turning-your-existing-test-cases-into-these)
-12. [Every phrase you can use](#12-every-phrase-you-can-use)
+12. [More than one person](#12-more-than-one-person)
+13. [More than one app](#13-more-than-one-app)
+14. [Waiting for something another app does](#14-waiting-for-something-another-app-does)
+15. [Would this test notice a bug?](#15-would-this-test-notice-a-bug)
+16. [Every phrase you can use](#16-every-phrase-you-can-use)
 
 ---
 
@@ -412,7 +416,170 @@ fix in the original.
 
 ---
 
-## 12. Every phrase you can use
+## 12. More than one person
+
+Many real workflows pass work between people: a client submits, a reviewer
+approves, the client sees the result. Write each person's first sign-in as
+`Log in as`, and go back to them with `Switch to`:
+
+```
+# The client sees the reviewer's decision
+Log in as a client
+Go to /form
+Click Leave Request
+Click Submit
+Log in as a reviewer
+Go to /task
+Click Approve for "Leave Request"
+Switch back to the client
+Check the page shows "Approved"
+```
+
+Each person gets a browser of their own, so the client is still signed in when
+the test comes back to them, and nothing is typed a second time. The report
+labels every step with who did it.
+
+`Switch to` is only for someone who already signed in *in this test*.
+`qa-copilot check` stops a test that switches to anybody else and tells you to
+write `Log in as` for them first.
+
+**Getting the accounts.** The setup page takes as many accounts as you need in
+one go. Click *Add another account*, click its role (or *Something else* to describe one), and each
+account is checked by actually signing in before it is saved. To add one later,
+open setup again; the apps you already have are listed, each with *Add an
+account*. Nobody types a password into a chat or a terminal.
+
+If a role exists but you have no account for it yet, a lead can declare it so
+tests can be written against it now:
+
+```bash
+qa-copilot roles add reviewer --environment web --can review_tasks
+qa-copilot roles list
+```
+
+Tests that need that role are refused, with a clear reason, until someone adds
+the account through setup.
+
+## 13. More than one app
+
+Some products are several applications that affect each other: a form
+submitted in one shows up as a task in another, or as a row in a third. Name
+the app for a block of steps and indent them:
+
+```
+# A submitted form becomes a task
+Environment: web
+
+Log in as a client
+Go to /form
+Click Leave Request
+Click Submit
+Remember the number next to "Submission ID" as request
+
+In bpm:
+    Log in as a reviewer
+    Go to /tasks
+    Wait up to 2 minutes for "{request}" to appear, refreshing the page
+
+Check the page shows "Submitted"
+```
+
+After the block, the test is back in `web`. For a single step, write it on one
+line: `In bpm: Go to /tasks`. To move for the rest of the test, write
+`Switch to the bpm app`.
+
+**Remember** reads a value off the page (a submission number, an order
+reference, the ID at the end of the address) so a later step can use it as
+`{name}`:
+
+```
+Remember the number next to "Submission ID" as request
+Remember the text of the "Order reference" field as order
+Remember the last part of the address as form_id
+```
+
+**Linking apps in setup.** When you set up the second app, the setup page notices
+if it signs in at the same place as one you already have (single sign-on) and
+offers to reuse those accounts, so there is nothing more to type. If the apps
+have separate logins, add accounts to each in the usual way. Either way, the
+person in the test signs in once per app at most, and with single sign-on not
+even that.
+
+Every app a test touches must be allowed by the policy. A test that strays into
+a blocked one is refused before it starts.
+
+## 14. Waiting for something another app does
+
+`Wait for` gives up after the normal step timeout, which is right for a page
+that is loading. Work done by a background job or another app takes longer, and
+often only shows after a refresh:
+
+```
+Wait up to 2 minutes for "Approved" to appear, refreshing the page
+Wait up to 90 seconds for "Leave request" to appear
+Wait up to 5 minutes for "{request}" to appear, refreshing the page every 20 seconds
+```
+
+The limit is 10 minutes. The report says how long it actually took and how many
+refreshes it needed, so you can see when a "slow" step is getting slower.
+
+## 15. Would this test notice a bug?
+
+A test that passes proves less than it seems: it might pass even if the app
+were broken. To find out, QA Copilot breaks things on purpose and checks the
+test fails each time. It breaks two things:
+
+- **The test**: an account with fewer rights, a wrong expected text, a
+  skipped step.
+- **The app**: each request the page makes for its data (the list of orders,
+  the user's details) is answered with a server error, then with no data.
+  This happens in the test browser, so it works on any web app whatever it is
+  written in, needs no access to its code, and the broken request never
+  reaches the server.
+
+```bash
+qa-copilot strength english-tests/dashboard.txt
+```
+
+```
+Signed-in user sees the dashboard                    strength 3/4
+──────────────────────────────────────────────────────────────────────
+  ✓ caught   skipped "log in as STANDARD_USER"
+  ✓ caught   expected "zq-no-such-text-3" instead of "Dashboard"
+  ✓ caught   expected "zq-no-such-text-4" instead of "Orders today"
+  ✗ MISSED   skipped "go to /dashboard"
+              the test still passed without this step, so nothing checks
+              what it did. Add a check for its effect - or, for a 'Go to',
+              check something only that page shows; a check matching text
+              that is on every page passes anywhere.
+```
+
+Here, signing in already lands on the dashboard, so the `Go to` line proves
+nothing. A test of a page that loads its data separately would also list lines
+like:
+
+```
+  ✗ MISSED   GET /api/live-orders answered with a server error
+              the test passed while GET /api/live-orders was failing, so
+              nothing it checks depends on that request. Check something the
+              page shows only when that data arrives - a number, a row, a
+              name.
+```
+
+That test only checked the page's heading, which is there even when the orders
+never arrive. Checking `"3 open orders"` instead catches it. Each **MISSED** line names a change your test cannot tell apart from
+the real thing. Usually the fix is one more `Check` line after the step in question. The
+command exits non-zero when anything is missed, so it can run in CI.
+
+It accepts files, folders and suites, like `qa-copilot ci`. `--test-only`
+leaves the app alone; `--max` and `--max-app` limit how many breaks of each
+kind are tried. Changes to the test never add a step, so it never clicks
+something the original test did not. Tests that need approval (because they
+change data) are not put through it.
+
+---
+
+## 16. Every phrase you can use
 
 ```bash
 qa-copilot words
@@ -433,6 +600,10 @@ examples. It is generated from the tool itself, so it is never out of date.
 | Choose | `Select "Premium" from the Plan dropdown` |
 | Tick a box | `Tick "Remember me"` |
 | Wait | `Wait for the page to show "Done"` |
+| Wait for another app | `Wait up to 2 minutes for "Approved" to appear, refreshing the page` |
+| Hand over to someone | `Log in as a reviewer` · `Switch back to the client` |
+| Work in another app | `In bpm:` (indent the steps) · `Switch to the bpm app` |
+| Carry a value along | `Remember the number next to "Submission ID" as request` → `{request}` |
 | Check text | `Check the page shows "Done"` |
 | Check absence | `Check I should not see the Delete button` |
 | Check address | `Check the URL contains /users` |

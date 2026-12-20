@@ -182,6 +182,22 @@ def _build_login(match: re.Match[str], ctx) -> Built:
     return Built(steps=[step], explain=explain)  # type: ignore[list-item]
 
 
+def _build_switch_actor(match: re.Match[str], ctx) -> Built:
+    """'Switch to the client': back to someone who signed in earlier.
+
+    Same words for who as 'Log in as', so a test reads the same either way.
+    """
+    step, _explain, error = _resolve_actor(match.group("who"), ctx)
+    if error:
+        return Built.fail(error)
+    step = {**step, "action": "switch_actor"}  # type: ignore[dict-item]
+    who = step.get("identity") or "whoever can " + str(step.get("capability")).replace("_", " ")
+    return Built(
+        steps=[step],
+        explain=f"carry on as {who}, who signed in earlier in this test (nothing is typed)",
+    )
+
+
 def _build_login_bare(match: re.Match[str], ctx) -> Built:
     return Built.fail(
         "say who to log in as",
@@ -319,6 +335,66 @@ def _build_wait_text(match: re.Match[str], ctx) -> Built:
     return Built(
         steps=[{"action": "wait_for", "target": target, "timeout_ms": 15_000}],
         explain=f"wait for {_say(target)!r} to appear (up to 15s)",
+    )
+
+
+def _build_wait_long(match: re.Match[str], ctx) -> Built:
+    """'Wait up to 2 minutes for "Approved" to appear, refreshing the page'.
+
+    For a change that arrives from another application through a background
+    job: it can take minutes, and on many pages it only shows after a reload.
+    """
+    amount = int(match.group("n"))
+    unit = match.group("unit").lower()
+    seconds = amount * 60 if unit.startswith("m") else amount
+    if seconds > 600:
+        return Built.fail(
+            "the longest wait is 10 minutes",
+            "a step that needs longer is usually waiting for something that "
+            "is not going to happen; check the other application by hand first",
+        )
+    seconds = max(seconds, 1)
+    target = _phrase_target(match.group("what"))
+    step: dict[str, Any] = {"action": "wait_for", "target": target, "timeout_ms": seconds * 1000}
+    how = f"up to {amount} {unit}"
+    if match.group("refresh"):
+        every = int(match.group("every") or 0) or min(max(seconds // 12, 5), 30)
+        step["reload_every_s"] = min(max(every, 2), 120)
+        how += f", refreshing the page every {step['reload_every_s']}s"
+    return Built(steps=[step], explain=f"wait for {_say(target)!r} to appear ({how})")
+
+
+def _build_use_app(match: re.Match[str], ctx) -> Built:
+    """'Switch to the bpm app': the following steps work in another application."""
+    name = match.group("app").strip().lower()
+    known = {e.lower(): e for e in ctx.environments}
+    if name not in known:
+        return Built.fail(
+            f'there is no app called "{match.group("app")}"',
+            f"apps you can use: {', '.join(ctx.environments) or '<none configured>'}",
+        )
+    app = known[name]
+    return Built(
+        steps=[{"action": "use_environment", "environment": app}],
+        explain=f"carry on in {app}: addresses and sign-ins now use that app",
+    )
+
+
+def _build_remember(match: re.Match[str], ctx) -> Built:
+    name = match.group("name")
+    groups = match.groupdict()
+    if groups.get("url"):
+        return Built(
+            steps=[{"action": "remember", "name": name, "source": "url_part"}],
+            explain=f"remember the last part of the address as {{{name}}}",
+        )
+    source = "number" if groups.get("kind", "").lower() in {"number", "id"} else "text"
+    target = _phrase_target(match.group("what"))
+    what = "the number in or next to" if source == "number" else "the text of"
+    return Built(
+        steps=[{"action": "remember", "name": name, "source": source, "target": target}],
+        explain=f"remember {what} {_say(target)!r} as {{{name}}} — write {{{name}}} "
+        f"in a later step to use it",
     )
 
 
@@ -493,6 +569,48 @@ RULES: list[Rule] = [
             "Log in as someone who can manage settings",
         ],
     ),
+    # --- several applications (before "switch person": "Switch to the bpm
+    # app" names an app, not a person)
+    Rule(
+        "use another app", "Several apps",
+        re.compile(
+            r"(?i)^(?:(?:switch|move|go)\s+(?:over\s+|back\s+)?to|use|now\s+in)\s+(?:the\s+)?"
+            r"(?P<app>[\w.-]+)\s+(?:app|application|site|environment|system)" + END
+        ),
+        _build_use_app,
+        "Carry on in another application: later addresses and sign-ins use it. "
+        "The same person stays signed in, so with single sign-on nothing is "
+        "typed again. For a block of steps, write 'In bpm:' and indent them.",
+        ["Switch to the bpm app", "Use the analytics app", "Go back to the web app"],
+    ),
+    Rule(
+        "remember", "Several apps",
+        re.compile(
+            r"(?i)^(?:remember|note|save|keep)\s+(?:the\s+)?(?:"
+            r"(?P<url>(?:last\s+part\s+of\s+the\s+|id\s+in\s+the\s+)?(?:page\s+)?(?:address|url))"
+            r"|(?P<kind>number|id|text)\s+(?:of|in|from|next\s+to|beside|for|shown\s+(?:in|next\s+to|for))\s+"
+            r"(?P<what>.+?))"
+            r"\s+as\s+\{?(?P<name>[A-Za-z][A-Za-z0-9_]{0,31})\}?" + END
+        ),
+        _build_remember,
+        "Read a value off the page — a submission number, an order ID — to use "
+        "later as {name}, for example to find the same record in another app.",
+        [
+            'Remember the number next to "Submission ID" as request',
+            'Remember the text of the "Order reference" field as order',
+            "Remember the last part of the address as form_id",
+        ],
+    ),
+    Rule(
+        "switch person", "Signing in",
+        # Not "go to": that is navigation. Windows and tabs are matched above.
+        re.compile(r"(?i)^(?:switch|change)\s+(?:back\s+)?to\s+(?P<who>.+?)" + END),
+        _build_switch_actor,
+        "Carry on as someone who signed in earlier in this test. Each person "
+        "has their own browser, so the first is still signed in and nothing is "
+        "typed again. For a test that passes work from one person to another.",
+        ["Switch to the client", "Switch back to ADMIN_USER", "Switch to the reviewer"],
+    ),
     Rule(
         "log in (no actor)", "Signing in",
         re.compile(r"(?i)^(?:log|sign)\s*-?\s*in" + END),
@@ -632,6 +750,25 @@ RULES: list[Rule] = [
         ],
     ),
     # --- waiting
+    Rule(
+        "wait long", "Waiting",
+        re.compile(
+            r"(?i)^wait\s+(?:for\s+)?(?:up\s+to|at\s+most)\s+(?P<n>\d+)\s*"
+            r"(?P<unit>minutes?|mins?|m|seconds?|secs?|s)\s+for\s+(?:the\s+page\s+to\s+show\s+)?"
+            r"(?P<what>.+?)(?:\s+to\s+(?:appear|show(?:\s+up)?|be\s+(?:shown|visible)))?"
+            r"(?P<refresh>\s*,?\s*(?:refreshing|reloading)(?:\s+the\s+page)?"
+            r"(?:\s+every\s+(?P<every>\d+)\s*(?:seconds?|secs?|s))?)?" + END
+        ),
+        _build_wait_long,
+        "Wait longer — up to 10 minutes — for something that comes from another "
+        "app or a background job. Add 'refreshing the page' when it only shows "
+        "after a reload. The report says how long it actually took.",
+        [
+            'Wait up to 2 minutes for "Approved" to appear, refreshing the page',
+            'Wait up to 90 seconds for "Leave request" to appear',
+            'Wait up to 5 minutes for "Done", refreshing every 20 seconds',
+        ],
+    ),
     Rule(
         "wait for", "Waiting",
         re.compile(

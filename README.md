@@ -227,7 +227,7 @@ It is done with real, stepped pointer movement, which is what dragula (form.io)
 and diagram-js (bpmn-js) need. `css=` stands in for anything with no name on
 screen, in any step.
 
-## The twenty-four MCP tools
+## The twenty-five MCP tools
 
 Testing:
 
@@ -352,6 +352,47 @@ A suite runs every plan through the same policy gate, so an unapproved
 destructive plan comes back `blocked` while the rest still run — and the suite
 reports `failed`, never a pass.
 
+## Several people, several apps
+
+Real workflows cross roles and applications: a client submits, a reviewer
+approves in another app, the client sees the result. One test can say all of
+it:
+
+```
+Log in as a client
+Go to /form
+Click Leave Request
+Click Submit
+Remember the number next to "Submission ID" as request
+
+In bpm:
+    Log in as a reviewer
+    Wait up to 2 minutes for "{request}" to appear, refreshing the page
+
+Switch back to the client
+Check the page shows "Submitted"
+```
+
+Each person gets a browser of their own, so nobody signs in twice. Setup takes
+every role's account in one visit, and when a second app shares the first one's
+sign-in it offers to reuse those accounts, with nothing typed again. See
+[WRITING-TESTS §12–14](docs/WRITING-TESTS.md#12-more-than-one-person).
+
+## In CI
+
+```yaml
+- uses: kesav-aot/qa-copilot@v0
+  with:
+    tests: english-tests/
+  env:
+    QA_SECRET__DEMO__ADMIN__PASSWORD: ${{ secrets.QA_ADMIN_PASSWORD }}
+```
+
+Or `qa-copilot ci` in any other pipeline. JUnit, an HTML report with every
+screenshot, flaky-test reporting, and passwords only from the pipeline's secret
+store. Tests that change data still need a person's approval, so CI reports
+them and does not run them. See **[docs/CI.md](docs/CI.md)**.
+
 ## Setup for a real application
 
 ```bash
@@ -407,6 +448,13 @@ qa-copilot analyze TC-1002              # one case, with every finding
 qa-copilot draft TC-1002 --environment demo [--out f.yaml] [--save]
 qa-copilot plans                        # the library and the suites
 qa-copilot suite authz [--stop-on-failure]
+
+qa-copilot roles [list|add NAME --environment E --can CAP]  # roles, before or after their accounts
+qa-copilot strength english-tests/       # would these tests notice a bug? breaks the
+                                         # test and the app's data requests, any web app
+qa-copilot ci english-tests/ --junit out/junit.xml  # for pipelines; exit 0/1/2
+qa-copilot ci-secrets english-tests/     # which secret variables the pipeline needs
+qa-copilot --version
 ```
 
 ## Layout
@@ -444,7 +492,7 @@ docs/           threat model
 ## Tests
 
 ```bash
-.venv/bin/python -m pytest -q      # 583 tests
+.venv/bin/python -m pytest -q
 ```
 
 The suite asserts the security properties directly, not just the happy path:
@@ -455,6 +503,11 @@ the sanitiser is sabotaged; no forbidden tool name exists on the MCP surface;
 ingestion refuses a path outside its directory; a plan name cannot become a
 path traversal; and a test case containing a credential is never drafted.
 
+The security modules are also mutation-tested on every pull request: small
+bugs are planted in the sanitiser, the policy engine, the identity broker and
+the secret store, and the build fails if the tests catch fewer of them than
+`mutation-baseline.json` records. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Docs
 
 - **[docs/CONNECT.md](docs/CONNECT.md)** — point it at your own application and
@@ -464,6 +517,12 @@ path traversal; and a test case containing a credential is never drafted.
 - **[docs/MANUAL-TESTING.md](docs/MANUAL-TESTING.md)** — verify all of this
   yourself by hand, including a section on deliberately trying to break the
   secret boundary.
+- **[docs/CI.md](docs/CI.md)**: run the tests in GitHub Actions, GitLab,
+  Jenkins or anything else.
+- **[docs/RELEASING.md](docs/RELEASING.md)**: how a labelled pull request
+  becomes a release.
+- **[docs/ROADMAP.md](docs/ROADMAP.md)**: what was planned, what was built,
+  and what still needs a decision.
 - **[docs/THREAT-MODEL.md](docs/THREAT-MODEL.md)** — where the claim holds, where
   it is defence in depth, and where it does not hold at all.
 
@@ -473,7 +532,10 @@ Built: plain-English tests with runtime element resolution, secure login, the
 policy gate, sanitised reporting, automatic screenshots and HTML reports,
 drag and drop, skills served over MCP (including a team's own and one for
 formsflow), test-case ingestion from six formats, drafting
-with gap analysis, the plan library, and suites.
+with gap analysis, the plan library, suites, several accounts per setup,
+several people and apps per test, a CI command and GitHub Action, test-strength
+checks, mutation testing of the security modules, and release on a labelled
+merge.
 
 Not yet built: the test-data broker (creating and reserving fixtures on demand),
 non-Playwright adapters, and live Jira/TestRail/Zephyr connectors — ingestion is

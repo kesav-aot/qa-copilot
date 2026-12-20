@@ -228,9 +228,10 @@ def test_setup_accepts_an_absolute_sign_in_address(workspace, demo_server):
     assert entry["login"]["path"] == sign_in, "and the form keeps the one it was given"
     # Signed in means back in the app - so the page saved as proof of it is
     # the app's, never a page on the sign-in site.
-    assert entry["login"]["success_url_contains"] == "/listing"
+    assert entry["login"]["leaves_sign_in"] is True
 
     identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text())
+    assert identities["identities"]["DESIGNER_USER"]["landing_paths"] == {"sso": "/listing"}
     assert identities["identities"]["DESIGNER_USER"]["capabilities"] == ["browse", "design_forms"]
 
 

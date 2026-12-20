@@ -165,3 +165,115 @@ def free_account_name(config_dir: Path, account: str, environment: str) -> str:
     while alias_for(f"{qualified}_{n}") in existing:
         n += 1
     return f"{qualified}_{n}"
+
+
+# --- changing an entry that is already there ----------------------------------
+# append_under_key only ever adds. Linking a second application to accounts
+# that exist means changing those accounts: one more name in their
+# environments list. Done on the text, line by line, for the same reason as
+# above - a round trip through PyYAML would delete every comment - and checked
+# by parsing afterwards, with the original restored on any doubt.
+
+
+def _entry_block(lines: list[str], top_key: str, entry: str) -> tuple[int, int, int]:
+    """(line of 'entry:', end of its block, indent of its children)."""
+    top = next(
+        (i for i, line in enumerate(lines) if re.match(rf"^{re.escape(top_key)}\s*:", line)), None
+    )
+    if top is None:
+        raise ConfigWriteError(f"there is no {top_key!r} section")
+    start = None
+    for i in range(top + 1, len(lines)):
+        if re.match(rf"^\s+{re.escape(entry)}\s*:\s*(#.*)?$", lines[i]):
+            start = i
+            break
+        if lines[i].strip() and not lines[i].startswith((" ", "\t", "#")):
+            break  # left the section
+    if start is None:
+        raise ConfigWriteError(f"there is no entry called {entry!r} under {top_key!r}")
+    own = len(lines[start]) - len(lines[start].lstrip())
+    end, child = start + 1, None
+    while end < len(lines):
+        line = lines[end]
+        if line.strip() and not line.lstrip().startswith("#"):
+            indent = len(line) - len(line.lstrip())
+            if indent <= own:
+                break
+            child = indent if child is None else min(child, indent)
+        end += 1
+    # Do not swallow blank lines that separate this entry from the next.
+    while end > start + 1 and not lines[end - 1].strip():
+        end -= 1
+    return start, end, child if child is not None else own + 2
+
+
+def _rewrite(path: Path, edit, check) -> None:
+    original = path.read_text(encoding="utf-8")
+    lines = original.splitlines()
+    edit(lines)
+    updated = "\n".join(lines) + "\n"
+    try:
+        parsed = yaml.safe_load(updated) or {}
+        ok = check(parsed)
+    except Exception as exc:
+        raise ConfigWriteError(
+            f"changing {path} would have produced invalid YAML ({exc}); nothing was changed"
+        ) from exc
+    if not ok:
+        raise ConfigWriteError(f"could not change {path} safely; nothing was changed")
+    path.write_text(updated, encoding="utf-8")
+
+
+def add_to_entry_list(path: Path, top_key: str, entry: str, key: str, value: str) -> bool:
+    """Add ``value`` to the list ``key`` of one entry. False if already there."""
+    data = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get(top_key) or {}
+    current = (data.get(entry) or {}).get(key)
+    if isinstance(current, list) and value in current:
+        return False
+
+    def edit(lines: list[str]) -> None:
+        start, end, child = _entry_block(lines, top_key, entry)
+        for i in range(start + 1, end):
+            flow = re.match(rf"^(\s+{re.escape(key)}\s*:\s*)\[(.*)\](\s*(#.*)?)$", lines[i])
+            if flow:
+                items = flow.group(2).strip().rstrip(",")
+                joined = f"{items}, {value}" if items else value
+                lines[i] = f"{flow.group(1)}[{joined}]{flow.group(3)}"
+                return
+            block = re.match(rf"^(\s+){re.escape(key)}\s*:\s*(#.*)?$", lines[i])
+            if block:
+                j, dash = i + 1, None
+                while j < end and (not lines[j].strip() or lines[j].lstrip().startswith("- ")):
+                    if lines[j].strip():
+                        dash = lines[j][: len(lines[j]) - len(lines[j].lstrip())]
+                    j += 1
+                lines.insert(j, f"{dash or ' ' * (child + 2)}- {value}")
+                return
+        lines.insert(end, f"{' ' * child}{key}: [{value}]")
+
+    _rewrite(
+        path, edit,
+        lambda parsed: value in ((parsed.get(top_key) or {}).get(entry) or {}).get(key, []),
+    )
+    return True
+
+
+def set_entry_value(path: Path, top_key: str, entry: str, key: str, value: str) -> None:
+    """Set a plain value - a group name - on one entry, adding the line if needed."""
+    rendered = yaml.safe_dump(value, default_style=None).strip().removesuffix("...").strip()
+
+    def edit(lines: list[str]) -> None:
+        start, end, child = _entry_block(lines, top_key, entry)
+        for i in range(start + 1, end):
+            line = lines[i]
+            if len(line) - len(line.lstrip()) == child and re.match(
+                rf"^\s+{re.escape(key)}\s*:", line
+            ):
+                lines[i] = f"{' ' * child}{key}: {rendered}"
+                return
+        lines.insert(start + 1, f"{' ' * child}{key}: {rendered}")
+
+    _rewrite(
+        path, edit,
+        lambda parsed: ((parsed.get(top_key) or {}).get(entry) or {}).get(key) == value,
+    )

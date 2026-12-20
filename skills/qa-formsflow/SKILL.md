@@ -45,20 +45,29 @@ the button `#kc-login`. Never ask for a password — ask which test account.
 
 Before opening setup, tell the person what to enter there:
 
-- **Address of your app** — the formsflow web address, e.g.
+- **Address of your app**: the formsflow web address, e.g.
   `https://forms-flow-web-qa.example.com`.
-- **Sign-in page** — `/`. formsflow sends the browser on to Keycloak by
+- **Sign-in page**: `/`. formsflow sends the browser on to Keycloak by
   itself, and setup follows it.
-- **Nickname** — the role, e.g. `designer`, so the alias reads `DESIGNER_USER`.
-- **Anything else it can do** — `design_forms` for a designer,
-  `review_tasks` for a reviewer, `submit_forms` for a client. Without it,
-  nothing marks the account as able to build forms.
+- **Test accounts**: one card per role. Setup recognises formsflow and offers
+  the roles Designer, Reviewer, Client and Admin, each with the right abilities
+  already ticked (`design_forms`, `review_tasks`, `submit_forms`). Ask them to
+  add every role they want to test now, with *Add another account*, rather
+  than running setup once per role.
 
-Setup only reports success once the browser is back inside formsflow. If it
-says the browser stayed on Keycloak, the account did not sign in — wrong
-password, or Keycloak wants a new password or a one-time code first — and
-nothing was saved. The new account is usable straight away: there is no need
-to restart Claude Desktop, and `list_identities` shows it on the next call.
+Each account is checked by signing in and saved on its own, so one wrong
+password does not lose the others. Setup only reports an account as working
+once the browser is back inside formsflow; if it stayed on Keycloak, that
+account did not sign in (wrong password, or Keycloak wants a new password or a
+one-time code first) and it was not saved. New accounts are usable straight
+away: there is no need to restart Claude Desktop, and `list_identities` shows
+them on the next call. Each account also remembers where it landed (a
+designer on `/formflow`, a reviewer on `/task`), so its own landing page counts
+as a successful sign-in.
+
+To add a role later, call `open_setup` again: the page lists the apps already
+set up, each with a place to add accounts, and nothing about the sign-in form
+is asked twice.
 
 formsflow decides what a person sees from permissions, which come from groups:
 
@@ -76,6 +85,46 @@ an admin. In a test, `Log in as a designer`, `as a reviewer` and `as a client`
 pick the accounts holding `design_forms`, `review_tasks` and `submit_forms`.
 
 A multi-tenant install puts `/tenant/<key>` in front of every address below.
+
+## Several people, several apps
+
+A formsflow workflow usually crosses roles and applications: a client submits
+in the web app, a reviewer works the task, the result shows in analytics or
+back in the web app. Write it as one test:
+
+```
+# A leave request is approved and the client sees it
+Environment: web
+
+Log in as a client
+Go to /form
+Click Leave Request
+Click Submit
+Remember the number next to "Submission ID" as request
+
+Log in as a reviewer
+Go to /task
+Wait up to 2 minutes for "{request}" to appear, refreshing the page
+Click "{request}"
+Click Approve
+
+Switch back to the client
+Go to /form
+Check the page shows "Approved"
+```
+
+- `Log in as` the first time each person appears; `Switch back to` after
+  that. Each person has their own browser, so nothing is typed twice.
+  `check_plain_test` refuses a `Switch to` for someone not yet signed in.
+- The task appears only after the process engine picks it up, and only on a
+  fresh page: use `Wait up to N minutes ... refreshing the page`, never a
+  fixed pause.
+- If the BPM (Camunda) or analytics app is set up as its own environment
+  (`bpm`, `analytics`), put its steps under `In bpm:` with the steps indented,
+  or write `Switch to the bpm app`. They share Keycloak with the web app, so
+  when setting one up the setup page offers *Use the same accounts as web*.
+  Tell the person to click it: there is nothing more to type, and the accounts
+  are proved by signing in to the new app.
 
 ## Where things are
 

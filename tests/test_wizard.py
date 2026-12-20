@@ -55,7 +55,10 @@ async def test_the_wizard_writes_a_working_setup(workspace, demo_server):
     entry = environments["environments"]["myapp"]
     assert entry["base_url"] == demo_server
     assert entry["login"]["username_target"] == {"testid": "login-username"}
-    assert entry["login"]["success_url_contains"] == "/dashboard"
+    # Signed in is judged the same way for every role; where this account
+    # lands is recorded on the account, because the next role lands elsewhere.
+    assert entry["login"]["leaves_sign_in"] is True
+    assert "success_url_contains" not in entry["login"]
     assert entry["login"]["failure_target"] == {"testid": "login-error"}, (
         "knowing this makes a wrong password fail fast instead of timing out"
     )
@@ -64,6 +67,7 @@ async def test_the_wizard_writes_a_working_setup(workspace, demo_server):
     account = identities["identities"]["ADMIN_USER"]
     assert account["capabilities"] == ["browse", "manage_users"]
     assert account["password_ref"] == "secret://myapp/admin/password"
+    assert account["landing_paths"] == {"myapp": "/dashboard"}
 
 
 async def test_the_credential_only_ever_reaches_the_dotenv_file(workspace, demo_server):

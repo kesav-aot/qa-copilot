@@ -51,6 +51,14 @@ Rules that matter more than they look:
 - **Dragging is a sentence too**: `Drag "Text Field" onto the form area`. For
   something with no name on screen — a blank canvas, an icon — write `css=` and
   its selector in place of the name.
+- **Several people: `Log in as` once, then `Switch back to`.** For a hand-over
+  (submit, approve, see the result) each person gets their own browser. A
+  `Switch to` someone who has not signed in yet in this test is refused.
+- **Several apps: `In bpm:` plus indented steps**, or `Switch to the bpm app`
+  for the rest of the test. Carry a value across with `Remember the number
+  next to "Submission ID" as request`, then write `{request}`.
+- **Waiting on another app or a background job**: `Wait up to 2 minutes for
+  "Approved" to appear, refreshing the page`. Never a fixed `Wait 30 seconds`.
 - **Check for a skill about the product.** `list_skills` may show one for the
   application under test (formsflow has `qa-formsflow`; a team may have saved
   its own). Load it before writing — it knows the real addresses and wording.

@@ -85,6 +85,9 @@ class Found:
 @dataclass
 class LoginDiscovery:
     url: str
+    # Where the form actually was, after redirects: for single sign-on, the
+    # identity provider's address rather than the one that was asked for.
+    form_url: str = ""
     username: Found | None = None
     password: Found | None = None
     submit: Found | None = None
@@ -165,6 +168,7 @@ async def discover_login(page, url: str, timeout_ms: int = 60_000) -> LoginDisco
         return result
 
     result.password = _target_for(await password_el.evaluate(_FIND_ELEMENT), is_button=False)
+    result.form_url = page.url
 
     # The username field is the text-ish input just before the password one.
     username_handle = await page.evaluate_handle(

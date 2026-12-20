@@ -516,5 +516,74 @@ def api_test_reset():
     return jsonify({"reset": True, "users": len(MANAGED_USERS)})
 
 
+# --- two applications that work together -------------------------------------
+# Served from one process, but reached on two host names (127.0.0.1 and
+# localhost) a test can treat them as two applications: their sign-in cookies
+# are separate, exactly as with two real apps. Something submitted in one is
+# looked up in the other.
+
+SUBMISSIONS: dict[str, str] = {}
+
+
+@app.get("/submit-request")
+@login_required
+def submit_request():
+    ref = secrets.token_hex(4)
+    SUBMISSIONS[ref] = session["user"]
+    body = (
+        '<h1>Request submitted</h1>'
+        '<dl class="detail"><dt>Submission ID</dt><dd data-testid="submission-id">{{ ref }}</dd></dl>'
+    )
+    return render("Submitted", body, ref=ref)
+
+
+@app.get("/lookup/<ref>")
+@login_required
+def lookup(ref: str):
+    body = (
+        "<h1>{{ 'Submission ' + ref + ' found' if found else 'No such submission' }}</h1>"
+    )
+    return render("Lookup", body, ref=ref, found=ref in SUBMISSIONS)
+
+
+# Something that only shows up after a while, and only after a reload - like
+# a task created by a workflow engine's background job.
+_FIRST_SEEN: dict[str, float] = {}
+
+
+@app.get("/eventually/<key>")
+def eventually(key: str):
+    import time
+
+    first = _FIRST_SEEN.setdefault(key, time.monotonic())
+    ready = time.monotonic() - first >= float(request.args.get("after", "3"))
+    return render("Eventually", "<h1>{{ 'Ready' if ready else 'Not yet' }}</h1>", ready=ready)
+
+
+# A page whose numbers arrive by fetch() after it loads, as in most single-page
+# apps. The heading is always there; the count only if the API answered.
+@app.get("/live-orders")
+@login_required
+def live_orders():
+    body = """
+      <h1>Live orders</h1>
+      <p data-testid=live-count>Loading…</p>
+      <script>
+        fetch("/api/live-orders")
+          .then(r => { if (!r.ok) throw new Error("status " + r.status); return r.json(); })
+          .then(d => { document.querySelector("[data-testid=live-count]").textContent =
+                         d.open + " open orders"; })
+          .catch(() => { document.querySelector("[data-testid=live-count]").textContent =
+                         "Could not load orders"; });
+      </script>
+    """
+    return render("Live orders", body)
+
+
+@app.get("/api/live-orders")
+def api_live_orders():
+    return jsonify({"open": 3})
+
+
 if __name__ == "__main__":
     app.run(port=8099, debug=False)

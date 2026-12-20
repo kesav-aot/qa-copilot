@@ -304,6 +304,45 @@ async def run_plain_test(
     return _safe(_deliver(await copilot().run_plain(text, environment, headless=headless)))
 
 
+@mcp.tool(annotations=_EXECUTES)
+async def check_test_strength(
+    text: str,
+    environment: str | None = None,
+    max_changes: int = 10,
+    break_app: bool = True,
+    max_app_breaks: int = 6,
+) -> str:
+    """Find out whether a plain-English test would notice if something broke.
+
+    Runs the test as written, then again with something broken each time:
+
+    - the test changed: an expected text turned to nonsense, one step skipped,
+      an account with fewer rights, nobody signed in, a check turned around;
+    - the application broken from outside, which works for any web app in any
+      language: one of the data requests the page made answers with a server
+      error, or with no data. The broken request is answered in the browser
+      and never reaches the server, so no data is changed.
+
+    Every break the test does NOT notice is listed with what it means and how
+    to fix it - show those to the human. Tests that change data are not
+    measured. Each break is a full browser run, so this takes a while; use it
+    on a test the human cares about, not after every edit.
+
+    Args:
+        text: The plain-English test file contents.
+        environment: Which environment to target.
+        max_changes: At most this many changes to the test (1-25).
+        break_app: Also break the application's data requests.
+        max_app_breaks: At most this many application breaks (0-25).
+    """
+    return _safe(
+        await copilot().check_strength(
+            text, environment=environment, max_changes=max_changes,
+            break_app=break_app, max_app_breaks=max_app_breaks,
+        )
+    )
+
+
 # --- test-case ingestion ---------------------------------------------------
 
 

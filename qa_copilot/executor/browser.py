@@ -11,6 +11,7 @@ permitted here). Two obligations come with that:
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -19,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from qa_copilot.config import Environment, LoginRecipe
 from qa_copilot.dsl.schema import Target
+from qa_copilot.executor import faults
 from qa_copilot.executor.resolver import ResolutionError, resolve
 from qa_copilot.identity.broker import Credentials
 from qa_copilot.sanitize import sanitizer
@@ -51,6 +53,60 @@ class BrowserSession:
     _console: list[str] = field(default_factory=list)
     _dialogs: list[str] = field(default_factory=list)
     _window_stack: list["Page"] = field(default_factory=list)
+    # Everyone else who has signed in during this test, each in a browser
+    # context of their own: alias -> (their page, their window stack).
+    _actors: dict[str, tuple["Page", list["Page"]]] = field(default_factory=dict)
+
+    # --- several people in one test ---------------------------------------
+    def actors(self) -> list[str]:
+        """Who has signed in during this test, current person first."""
+        current = [self.authenticated_as] if self.authenticated_as else []
+        return current + sorted(self._actors)
+
+    def has_actor(self, alias: str) -> bool:
+        return alias == self.authenticated_as or alias in self._actors
+
+    async def become(self, alias: str) -> str:
+        """Make ``alias`` the person the next steps act as.
+
+        Each person gets a browser context of their own - separate cookies
+        and storage, like a separate browser profile - because a second sign-in
+        in the first person's browser is redirected straight past the form by
+        the session that is still there, and fails.
+
+        Returns what happened, so the caller knows whether to sign in:
+        ``same`` (already them), ``switched`` (back to someone still signed
+        in), ``fresh`` (nobody has signed in yet; use this page) or ``new``
+        (a clean context for a new person).
+        """
+        if alias == self.authenticated_as:
+            return "same"
+        if self.authenticated_as is not None:
+            self._actors[self.authenticated_as] = (self.page, self._window_stack)
+        if alias in self._actors:
+            self.page, self._window_stack = self._actors.pop(alias)
+            self.authenticated_as = alias
+            await self.page.bring_to_front()
+            return "switched"
+        if self.authenticated_as is None:
+            return "fresh"
+        context = await self.browser.new_context(
+            ignore_https_errors=not self.environment.verify_tls
+        )
+        await faults.instrument(context)
+        self.page = await context.new_page()
+        self._window_stack = []
+        self.authenticated_as = None  # until the sign-in succeeds
+        self.watch_console()
+        return "new"
+
+    def use_environment(self, environment: Environment) -> None:
+        """Point relative addresses at another application.
+
+        The person and their browser context stay the same: that is what lets
+        a single sign-on session carry from one application to the next.
+        """
+        self.environment = environment
 
     # --- windows the app opens itself -------------------------------------
     def watch_console(self) -> None:
@@ -251,8 +307,15 @@ class BrowserSession:
         await locator.first.select_option(option, timeout=timeout_ms)
 
     async def wait_for(
-        self, target: Target | None = None, url_contains: str | None = None, timeout_ms: int = 10_000
-    ) -> None:
+        self,
+        target: Target | None = None,
+        url_contains: str | None = None,
+        timeout_ms: int = 10_000,
+        reload_every_s: int | None = None,
+    ) -> int:
+        """Wait; returns how many times the page was reloaded to get there."""
+        if reload_every_s and target is not None:
+            return await self._wait_reloading(target, timeout_ms, reload_every_s)
         if target is not None:
             # The element is usually not on the page yet — that is the whole
             # reason someone wrote a wait. Resolution therefore has to be
@@ -276,6 +339,59 @@ class BrowserSession:
                     await asyncio.sleep(0.25)
         if url_contains is not None:
             await self.page.wait_for_url(f"**{url_contains}**", timeout=timeout_ms)
+        return 0
+
+    async def _wait_reloading(self, target: Target, timeout_ms: int, every_s: int) -> int:
+        """Look, reload, look again - until it shows or the time is up.
+
+        For what only appears after a refresh: a task list fed by a workflow
+        engine, a dashboard fed by a job. A plain wait would watch a page that
+        is never going to change.
+        """
+        deadline = time.monotonic() + timeout_ms / 1000
+        reloads = 0
+        while True:
+            look_ms = int(min(every_s * 1000, max((deadline - time.monotonic()) * 1000, 1)))
+            try:
+                locator = await _locator(self.page, target)
+                await locator.first.wait_for(state="visible", timeout=max(look_ms, 1))
+                return reloads
+            except Exception:
+                if time.monotonic() >= deadline:
+                    raise
+            await self.page.reload(wait_until="domcontentloaded")
+            reloads += 1
+
+    async def read_value(self, source: str, target: Target | None) -> str:
+        """The value a 'remember' step keeps: an element's text, the number
+        in it, or the last part of the address."""
+        from urllib.parse import unquote, urlparse
+
+        if source == "url_part":
+            parts = [p for p in urlparse(self.page.url).path.split("/") if p]
+            if not parts:
+                raise AssertionError(f"the address {self.page.url} has no part to remember")
+            return unquote(parts[-1])
+        locator = (await _locator(self.page, target)).first  # type: ignore[arg-type]
+        await locator.wait_for(state="visible", timeout=self.timeout_ms)
+        text = (await locator.inner_text()).strip()
+        if source == "text":
+            if not text:
+                raise AssertionError("that element has no text to remember")
+            return text[:200]
+        # "number": the first ID-like token. A label ("Submission ID") often
+        # sits beside its value rather than around it, so look at the row or
+        # box that holds the label when the label itself has no number.
+        found = _first_id(text)
+        if found is None:
+            around = await locator.evaluate(
+                "e => (e.closest('tr, li, dl, dd, p, .row, [class*=field], [class*=detail]')"
+                " || e.parentElement || e).innerText"
+            )
+            found = _first_id(str(around or ""))
+        if found is None:
+            raise AssertionError(f"there is no number in {text[:80]!r} or around it")
+        return found
 
     # --- assertions -------------------------------------------------------
     async def visibility(self, target: Target, timeout_ms: int = 5_000) -> tuple[str, str]:
@@ -314,9 +430,16 @@ class BrowserSession:
             return False
 
     # --- authentication ---------------------------------------------------
-    async def login(self, recipe: LoginRecipe, creds: Credentials) -> dict[str, Any]:
+    async def login(
+        self, recipe: LoginRecipe, creds: Credentials, *, landing: str | None = None
+    ) -> dict[str, Any]:
         """Drive the configured login form. The plan never described these steps
-        and never saw either value."""
+        and never saw either value.
+
+        ``landing`` is where this particular account is known to land; it is
+        checked in place of the recipe's ``success_url_contains``, which was
+        recorded from whichever account happened to be set up first.
+        """
         await self.navigate(recipe.path)
         self._secret_targets.extend([recipe.username_target, recipe.password_target])
         timeout = self.timeout_ms
@@ -342,17 +465,27 @@ class BrowserSession:
             await extra.first.wait_for(state="visible", timeout=timeout)
             await extra.first.fill(value.reveal(), timeout=timeout)
         submit = await _locator(self.page, recipe.submit_target)
+        form_url = self.page.url
         await submit.first.click()
 
         ok = True
         detail = "submitted"
-        if recipe.success_url_contains:
+        expected = landing or recipe.success_url_contains
+        if expected:
             try:
-                await self.page.wait_for_url(f"**{recipe.success_url_contains}**", timeout=10_000)
+                await self.page.wait_for_url(f"**{expected}**", timeout=10_000)
                 detail = "redirected to expected URL"
             except Exception:
                 ok = False
-                detail = f"did not reach a URL containing {recipe.success_url_contains!r}"
+                detail = f"did not reach a URL containing {expected!r}"
+        elif recipe.leaves_sign_in:
+            ok, detail = await self._left_sign_in(form_url)
+            # Under this rule an error on screen also means failure, even if
+            # the URL moved: some forms re-render at a new address to show it.
+            if ok and recipe.failure_target is not None and await self.is_visible(
+                recipe.failure_target, 1_000
+            ):
+                ok, detail = False, "login form reported an error"
         if ok and recipe.success_target is not None:
             ok = await self.is_visible(recipe.success_target)
             detail = "success indicator visible" if ok else "success indicator not found"
@@ -368,6 +501,34 @@ class BrowserSession:
             "url": self.page.url,
             "secret_values_exposed": False,
         }
+
+    async def _left_sign_in(self, form_url: str) -> tuple[bool, str]:
+        """Wait until the browser is back in the application, off the form.
+
+        With the form on the application, that means a different page. With
+        the form on another host (Keycloak, any single sign-on), it means
+        coming back to the application's host at all - staying on the
+        identity provider is how an expired or temporary password looks.
+        """
+        from urllib.parse import urlparse
+
+        app_host = urlparse(self.environment.base_url).netloc
+        form = urlparse(form_url)
+
+        def back_in_app(url: str) -> bool:
+            now = urlparse(url)
+            if now.netloc != app_host:
+                return False
+            if form.netloc != app_host:
+                return True
+            return now.path.rstrip("/") != form.path.rstrip("/")
+
+        try:
+            await self.page.wait_for_url(back_in_app, timeout=max(self.timeout_ms, 15_000))
+        except Exception:
+            where = urlparse(self.page.url)
+            return False, f"still on the sign-in page ({where.netloc}{where.path})"
+        return True, "left the sign-in page"
 
     # --- artifacts (always sanitised) -------------------------------------
     async def screenshot(self, name: str = "screenshot") -> str:
@@ -443,6 +604,18 @@ class BrowserSession:
                 pass
 
 
+_ID = re.compile(r"\b(?:[A-Za-z]{1,10}[-_#]?)?\d[\w-]*\b")
+
+
+def _first_id(text: str) -> str | None:
+    """'Submission ID: 6604ae1c' -> '6604ae1c'; 'Order #A-1042' -> 'A-1042'."""
+    for match in _ID.finditer(text or ""):
+        token = match.group(0).strip("-_#")
+        if token and any(ch.isdigit() for ch in token):
+            return token
+    return None
+
+
 def is_browser_missing(exc: BaseException) -> bool:
     """Is this failure 'the browser was never downloaded' rather than a real fault?"""
     text = str(exc)
@@ -515,6 +688,7 @@ async def open_session(
                 )
             ) from exc
         context = await browser.new_context(ignore_https_errors=not environment.verify_tls)
+        await faults.instrument(context)  # only during a strength check
         page = await context.new_page()
     except BaseException:
         # Otherwise a half-built session leaves a browser process running.

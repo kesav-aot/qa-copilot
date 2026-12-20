@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from qa_copilot.report import describe_step
+from qa_copilot.report import describe_step, step_context
 
 RUN_ID = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
 
@@ -80,7 +80,8 @@ def _step_rows(test: dict[str, Any], images: _Images) -> str:
     report = test.get("report") or {}
     plan_steps = (test.get("plan") or {}).get("steps") or []
     rows: list[str] = []
-    for entry in report.get("steps") or []:
+    entries = report.get("steps") or []
+    for entry, where in zip(entries, step_context(entries)):
         index = entry.get("index")
         source = plan_steps[index] if isinstance(index, int) and index < len(plan_steps) else {}
         text = describe_step(source) if source else str(entry.get("action", ""))
@@ -93,7 +94,8 @@ def _step_rows(test: dict[str, Any], images: _Images) -> str:
             f'<div class="line"><span class="n">{number}</span>'
             f'<span class="mark">{"✓" if status == "passed" else "✗"}</span>'
             f'<span class="what">{_e(text[:1].upper() + text[1:])}</span>'
-            f'<span class="took">{_e(_duration(entry.get("duration_ms")))}</span></div>'
+            + (f'<span class="who">{_e(where)}</span>' if where else "")
+            + f'<span class="took">{_e(_duration(entry.get("duration_ms")))}</span></div>'
             + (f'<pre class="detail">{_e(detail)}</pre>' if show_detail else "")
             + images.tag(entry.get("screenshot"), f"After step {number}: {text}")
             + "</li>"
@@ -210,6 +212,7 @@ ol.steps{list-style:none;margin:0;padding:0}
 .step.passed .mark{color:var(--ok)}.step.failed .mark,.step.error .mark{color:var(--bad)}
 .what{flex:1;overflow-wrap:anywhere}
 .took{flex:none;color:var(--muted);font-size:13px}
+.who{flex:none;font-size:12px;color:var(--muted);border:1px solid currentColor;border-radius:999px;padding:1px 8px;margin-left:8px}
 .detail{margin:8px 0 0 54px;color:var(--bad)}
 .shot{display:block;margin:10px 0 2px 54px;max-width:560px;cursor:zoom-in}
 .shot.big{max-width:none;margin-left:0;cursor:zoom-out}
