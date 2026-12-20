@@ -45,7 +45,7 @@ jobs:
       - name: Install
         run: python -m pip install -e ".[dev,demo]"
       - name: Cache the test browser
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cache/ms-playwright
