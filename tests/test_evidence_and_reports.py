@@ -44,7 +44,7 @@ async def test_each_run_keeps_its_pictures_in_its_own_folder(copilot):
     second = await copilot.run_plain(NO_SCREENSHOT_LINES)
     folder = lambda r: Path(r["results"][0]["report"]["steps"][0]["screenshot"]).parent  # noqa: E731
     assert folder(first) != folder(second)
-    assert len(list(folder(first).glob("*.png"))) == 3
+    assert len(list(folder(first).glob("*.jpg"))) == 3
 
 
 async def test_key_steps_mode_skips_the_typing_and_clicking(copilot):
@@ -73,7 +73,7 @@ async def test_a_report_is_written_after_a_run_nobody_asked_to_report(copilot):
     assert path.parent == copilot.config.reports_path
     html = path.read_text()
     assert "Admin can reach user management" in html
-    assert html.count("data:image/png;base64,") == 3
+    assert html.count("data:image/jpeg;base64,") == 3
     assert "Check the page shows" in html
     for secret in SECRETS:
         assert secret not in html
@@ -226,3 +226,41 @@ def test_the_settings_file_is_actually_read(tmp_path):
     assert config.report.auto is False and config.report.open is False
     assert config.reports_path == tmp_path / "elsewhere"
     assert config.skills_path == tmp_path / "know-how"
+
+
+def test_a_screenshot_is_never_taken_with_password_fields_showing(tmp_path):
+    """Masking used to fall back to a plain screenshot when it failed."""
+    import asyncio
+
+    import pytest
+
+    from qa_copilot.executor.browser import BrowserSession, ExecutionError
+
+    class Page:
+        def __init__(self, fail_times):
+            self.calls, self.fail_times = [], fail_times
+
+        def locator(self, selector):
+            return selector
+
+        async def screenshot(self, **kw):
+            self.calls.append(kw)
+            if len(self.calls) <= self.fail_times:
+                raise RuntimeError("element went away")
+
+    def session(page):
+        return BrowserSession(
+            session_id="t", environment=None, page=page, browser=None, playwright=None,
+            artifact_dir=tmp_path,
+        )
+
+    page = Page(fail_times=1)
+    path = asyncio.run(session(page).screenshot("x"))
+    assert path.endswith(".jpg")
+    assert all(call.get("mask") for call in page.calls)
+    assert "input[type=password]" in page.calls[-1]["mask"]
+
+    page = Page(fail_times=5)
+    with pytest.raises(ExecutionError, match="could not be hidden"):
+        asyncio.run(session(page).screenshot("x"))
+    assert all(call.get("mask") for call in page.calls), "no unmasked attempt, ever"

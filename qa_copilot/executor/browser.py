@@ -533,7 +533,9 @@ class BrowserSession:
     # --- artifacts (always sanitised) -------------------------------------
     async def screenshot(self, name: str = "screenshot") -> str:
         self.artifact_dir.mkdir(parents=True, exist_ok=True)
-        path = self.artifact_dir / f"{name}-{uuid.uuid4().hex[:8]}.png"
+        # JPEG: a fraction of the size of PNG, so every picture of even a long
+        # run fits inside the one report file.
+        path = self.artifact_dir / f"{name}-{uuid.uuid4().hex[:8]}.jpg"
         masks = []
         for secret_target in self._secret_targets:
             try:
@@ -542,10 +544,21 @@ class BrowserSession:
                 continue  # the field is gone; the type=password mask below still applies
         # Password inputs are masked whether or not we were the one to fill them.
         masks.append(self.page.locator("input[type=password]"))
+        shot = {"path": str(path), "full_page": False, "type": "jpeg", "quality": 80}
         try:
-            await self.page.screenshot(path=str(path), mask=masks, full_page=False)
+            await self.page.screenshot(mask=masks, **shot)
         except Exception:
-            await self.page.screenshot(path=str(path), full_page=False)
+            # One of the remembered fields could not be found to mask. Never
+            # fall back to no mask at all: password fields are still hidden,
+            # or no picture is taken.
+            try:
+                await self.page.screenshot(
+                    mask=[self.page.locator("input[type=password]")], **shot
+                )
+            except Exception as exc:
+                raise ExecutionError(
+                    "no screenshot was taken: the password fields could not be hidden"
+                ) from exc
         return str(path)
 
     async def _eval(self, script: str, default: Any) -> Any:

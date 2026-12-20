@@ -41,6 +41,8 @@ def test_expected_tools_are_present():
         # reports and skills
         "list_reports", "generate_report",
         "list_skills", "get_skill", "save_project_skill",
+        # for people new to it
+        "getting_started",
     }
     assert expected <= tool_names()
 
@@ -146,13 +148,13 @@ def test_the_documented_tool_count_matches_reality():
     # every digit followed by the word "tools".
     stale = {n: w for n, w in
              {14: "fourteen", 17: "seventeen", 19: "nineteen", 20: "twenty", 24: "twenty-four",
-              25: "twenty-five"}.items()
+              25: "twenty-five", 26: "twenty-six"}.items()
              if n != actual}
 
     for name in ("README.md", "docs/CONNECT.md", "docs/MANUAL-TESTING.md"):
         text = (root / name).read_text()
         current = {14: "fourteen", 17: "seventeen", 19: "nineteen", 20: "twenty",
-                   24: "twenty-four", 25: "twenty-five"}[actual]
+                   24: "twenty-four", 25: "twenty-five", 26: "twenty-six"}[actual]
         assert f"{actual} tools" in text or f"{current} MCP tools" in text, (
             f"{name} never states the tool count"
         )

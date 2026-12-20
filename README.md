@@ -227,7 +227,9 @@ It is done with real, stepped pointer movement, which is what dragula (form.io)
 and diagram-js (bpmn-js) need. `css=` stands in for anything with no name on
 screen, in any step.
 
-## The twenty-five MCP tools
+## The twenty-six MCP tools
+
+New to it? Ask your assistant *"what can QA Copilot do?"*, or pick **Start here** from its menu (the + button in Claude Desktop, or / in Claude Code). Ready-made prompts there cover connecting an app, writing a test, a hand-over between people or apps, running tests, why something failed, and whether a test would notice a bug.
 
 Testing:
 
@@ -265,6 +267,7 @@ Connecting an application:
 |---|---|
 | `open_setup` | Open a setup page in the user's own browser. Takes no arguments, so no credential can be passed through it. |
 | `setup_status` | Whether that page has been filled in. Returns an alias, never a credential. |
+| `getting_started` | How to use it, fitted to this workspace: where things stand, the next step, things to say. |
 | `list_test_plans` | The library and the defined suites. |
 | `get_test_plan` | One saved plan, to edit and save back. |
 

@@ -70,9 +70,10 @@ class _Images:
             return f'<p class="missing">Screenshot kept on disk: {_e(path)}</p>'
         self.spent += size
         data = base64.b64encode(file.read_bytes()).decode("ascii")
+        mime = "image/png" if file.suffix.lower() == ".png" else "image/jpeg"
         return (
             f'<figure class="shot" title="Click to enlarge"><img loading="lazy" '
-            f'alt="{_e(alt)}" src="data:image/png;base64,{data}"></figure>'
+            f'alt="{_e(alt)}" src="data:{mime};base64,{data}"></figure>'
         )
 
 
@@ -92,7 +93,7 @@ def _step_rows(test: dict[str, Any], images: _Images) -> str:
         rows.append(
             f'<li class="step {_e(status)}">'
             f'<div class="line"><span class="n">{number}</span>'
-            f'<span class="mark">{"✓" if status == "passed" else "✗"}</span>'
+            f'<span class="mk">{"✓" if status == "passed" else "✗"}</span>'
             f'<span class="what">{_e(text[:1].upper() + text[1:])}</span>'
             + (f'<span class="who">{_e(where)}</span>' if where else "")
             + f'<span class="took">{_e(_duration(entry.get("duration_ms")))}</span></div>'
@@ -105,13 +106,25 @@ def _step_rows(test: dict[str, Any], images: _Images) -> str:
         left = total - ran
         rows.append(
             f'<li class="step skipped"><div class="line"><span class="n"></span>'
-            f'<span class="mark">·</span><span class="what">Stopped here — {left} later '
+            f'<span class="mk">·</span><span class="what">Stopped here — {left} later '
             f'step{"s" if left != 1 else ""} did not run</span></div></li>'
         )
     return "\n".join(rows)
 
 
-def _test_section(test: dict[str, Any], number: int, images: _Images) -> str:
+def _when(stamp: Any) -> str | None:
+    """'2026-12-20T11:31:38-07:00' as a person writes it: '20 Dec 2026, 11:31:38'."""
+    if not stamp:
+        return None
+    try:
+        return datetime.fromisoformat(str(stamp)).strftime("%d %b %Y, %H:%M:%S")
+    except ValueError:
+        return str(stamp)
+
+
+def _test_section(
+    test: dict[str, Any], number: int, images: _Images, open_first: bool = True
+) -> str:
     report = test.get("report") or {}
     status = report.get("status", "error")
     name = test.get("name") or report.get("plan") or "Test"
@@ -121,7 +134,7 @@ def _test_section(test: dict[str, Any], number: int, images: _Images) -> str:
     facts = [
         ("Environment", report.get("environment")),
         ("Address", report.get("base_url")),
-        ("Started", report.get("started_at")),
+        ("Started", _when(report.get("started_at"))),
         ("Took", _duration(report.get("duration_ms"))),
         ("Steps", f"{report.get('steps_run', 0)} of {report.get('steps_total', 0)}"
          if report.get("steps_total") else None),
@@ -162,7 +175,7 @@ def _test_section(test: dict[str, Any], number: int, images: _Images) -> str:
 
     return (
         f'<section class="test {_e(status)}" id="test-{number}">'
-        f'<details {"open" if status != "passed" or number == 1 else ""}>'
+        f'<details {"open" if status != "passed" or (open_first and number == 1) else ""}>'
         f'<summary><span class="badge {_e(status)}">{_e(_LABEL.get(status, status))}</span>'
         f'<h2>{_e(name)}</h2></summary>'
         f'<dl class="facts">{facts_html}</dl>{body}</details></section>'
@@ -170,57 +183,75 @@ def _test_section(test: dict[str, Any], number: int, images: _Images) -> str:
 
 
 _CSS = """
-:root{--bg:#f5f6f8;--card:#fff;--ink:#16191d;--muted:#5d6673;--line:#e2e6ec;
---ok:#18794e;--ok-bg:#e6f6ec;--bad:#b3261e;--bad-bg:#fbeae8;--warn:#8a5a00;--warn-bg:#fff4d6}
-@media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1d2128;--ink:#e8ebf0;
---muted:#9aa4b2;--line:#2c323b;--ok:#4cc38a;--ok-bg:#12301f;--bad:#ff8a80;--bad-bg:#3a1917;
---warn:#f0c060;--warn-bg:#3a2e10}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);
-font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:1040px;margin:0 auto;padding:28px 16px 60px}
-h1{font-size:24px;margin:0 0 4px}
-.sub{color:var(--muted);margin:0 0 20px}
-.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:20px}
-.tile{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
-.tile b{display:block;font-size:26px;line-height:1.2}
-.tile span{color:var(--muted);font-size:13px}
-.tile.passed b{color:var(--ok)}.tile.failed b,.tile.error b{color:var(--bad)}.tile.blocked b{color:var(--warn)}
-table.index{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);
-border-radius:10px;overflow:hidden;margin-bottom:24px}
-table.index td,table.index th{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);font-size:14px}
-table.index tr:last-child td{border-bottom:0}
-table.index a{color:inherit}
-.test{background:var(--card);border:1px solid var(--line);border-radius:12px;margin-bottom:16px;padding:4px 18px 14px}
-summary{cursor:pointer;display:flex;align-items:center;gap:12px;padding:12px 0;list-style:none}
+:root{color-scheme:light dark;
+--bg:light-dark(#fff,#07130d);--ink:light-dark(#0b0b10,#e9f2ec);--dim:light-dark(#4d5560,#a3b3aa);
+--line:light-dark(#dfe4e2,#1c3127);--soft:light-dark(#f3f7f5,#0c1d14);
+--rail:light-dark(#0b0b10,#030a06);--rail-ink:#f2f6f3;--rail-dim:#a6b1ab;--rail-line:#24302a;
+--go:#00a862;--go-ink:light-dark(#00733f,#3fd18f);--mist:light-dark(#eafaf2,#0b2a1b);
+--bad:light-dark(#b42318,#ff8a7a);--bad-soft:light-dark(#fff1ef,#2a1210);
+--warn:light-dark(#8a5a00,#f0c060);--warn-soft:light-dark(#fff6dc,#2b230c);
+--sans:"Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 var(--sans);overflow-x:clip}
+.shell{display:grid;grid-template-columns:minmax(280px,360px) minmax(0,1fr);min-height:100vh}
+.rail{background:var(--rail);color:var(--rail-ink)}
+.rail-in{position:sticky;top:0;max-height:100vh;overflow-y:auto;padding:36px clamp(22px,3vw,40px);display:flex;flex-direction:column;gap:24px}
+.mark{display:flex;align-items:center;gap:10px;font-weight:650;font-size:14.5px}
+h1{font-size:clamp(26px,2.6vw,34px);line-height:1.08;letter-spacing:-.02em;margin:0;overflow-wrap:anywhere}
+.when{margin:8px 0 0;color:var(--rail-dim);font-size:14px}
+.verdict{margin:0;font-size:22px;font-weight:700;display:flex;align-items:center;gap:10px}
+.verdict::before{content:"";width:14px;height:14px;border-radius:50%;background:var(--go);flex:none}
+.verdict.fail::before{background:#ff6b5b}
+.figs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;background:var(--rail-line);border:1px solid var(--rail-line);border-radius:12px;overflow:hidden}
+.fig{background:var(--rail);padding:12px 14px}
+.fig b{display:block;font-size:24px;line-height:1.15;font-weight:700}
+.fig span{color:var(--rail-dim);font-size:13px}
+.fig.passed b{color:#3fd18f}.fig.failed b,.fig.error b,.fig.invalid b{color:#ff8a7a}.fig.blocked b{color:#f0c060}
+.index{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.index a{display:grid;grid-template-columns:10px 1fr auto;gap:10px;align-items:baseline;padding:8px 10px;margin:0 -10px;border-radius:8px;color:inherit;text-decoration:none;font-size:14.5px}
+.index a:hover{background:#ffffff12}
+.index .dot{width:8px;height:8px;border-radius:50%;background:var(--go);align-self:center}
+.index .failed .dot,.index .error .dot,.index .invalid .dot{background:#ff6b5b}
+.index .blocked .dot{background:#f0c060}
+.index .tm{color:var(--rail-dim);font-size:13px}
+.note{margin:auto 0 0;color:var(--rail-dim);font-size:13px;border-top:1px solid var(--rail-line);padding-top:16px}
+.work{padding:36px clamp(18px,4.5vw,64px) 72px;max-width:1080px;width:100%}
+.test{border:1px solid var(--line);border-radius:14px;margin:0 0 18px;padding:2px 22px 16px;scroll-margin-top:16px}
+.test.failed,.test.error{border-color:var(--bad)}
+.test.blocked{border-color:#f0b429}
+summary{cursor:pointer;display:flex;align-items:center;gap:12px;padding:14px 0;list-style:none}
 summary::-webkit-details-marker{display:none}
-summary h2{font-size:18px;margin:0;overflow-wrap:anywhere}
-.badge{flex:none;font-size:12px;font-weight:700;padding:3px 10px;border-radius:99px;white-space:nowrap}
-.badge.passed{background:var(--ok-bg);color:var(--ok)}
-.badge.failed,.badge.error,.badge.invalid{background:var(--bad-bg);color:var(--bad)}
-.badge.blocked{background:var(--warn-bg);color:var(--warn)}
-dl.facts{display:flex;flex-wrap:wrap;gap:6px 26px;margin:0 0 14px}
-dl.facts dt{font-size:12px;color:var(--muted)}dl.facts dd{margin:0;overflow-wrap:anywhere}
-.callout{background:var(--bad-bg);border-radius:8px;padding:12px 14px;margin-bottom:14px}
-.test.blocked .callout{background:var(--warn-bg)}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 ui-monospace,Menlo,Consolas,monospace;margin:8px 0 0}
+summary h2{font-size:20px;line-height:1.25;letter-spacing:-.01em;margin:0;overflow-wrap:anywhere}
+.badge{flex:none;font-size:12.5px;font-weight:700;padding:4px 10px;border-radius:999px;white-space:nowrap}
+.badge.passed{background:var(--mist);color:var(--go-ink)}
+.badge.failed,.badge.error,.badge.invalid{background:var(--bad-soft);color:var(--bad)}
+.badge.blocked{background:var(--warn-soft);color:var(--warn)}
+dl.facts{display:flex;flex-wrap:wrap;gap:6px 28px;margin:0 0 16px}
+dl.facts dt{font-size:12.5px;color:var(--dim)}dl.facts dd{margin:0;overflow-wrap:anywhere;font-size:15px}
+.callout{background:var(--bad-soft);border:1px solid var(--bad);border-radius:12px;padding:14px 16px;margin-bottom:16px}
+.test.blocked .callout{background:var(--warn-soft);border-color:#f0b429}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13.5px/1.5 var(--mono);margin:8px 0 0}
 ol.steps{list-style:none;margin:0;padding:0}
-.step{border-top:1px solid var(--line);padding:10px 0}
-.line{display:flex;gap:10px;align-items:baseline}
-.n{flex:none;width:22px;text-align:right;color:var(--muted);font-size:13px}
-.mark{flex:none;font-weight:700}
-.step.passed .mark{color:var(--ok)}.step.failed .mark,.step.error .mark{color:var(--bad)}
-.what{flex:1;overflow-wrap:anywhere}
-.took{flex:none;color:var(--muted);font-size:13px}
-.who{flex:none;font-size:12px;color:var(--muted);border:1px solid currentColor;border-radius:999px;padding:1px 8px;margin-left:8px}
-.detail{margin:8px 0 0 54px;color:var(--bad)}
-.shot{display:block;margin:10px 0 2px 54px;max-width:560px;cursor:zoom-in}
+.step{border-top:1px solid var(--line);padding:12px 0}
+.line{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.n{flex:none;width:24px;text-align:right;color:var(--dim);font-size:13px}
+.mk{flex:none}
+.step .mk{width:18px;height:18px;border-radius:50%;align-self:center;display:inline-grid;place-items:center;font-size:11px;font-weight:800;color:#fff;background:var(--go)}
+.step.failed .mk,.step.error .mk{background:var(--bad)}
+.step.skipped .mk{background:var(--line);color:var(--dim)}
+.what{flex:1 1 240px;overflow-wrap:anywhere}
+.took{flex:none;color:var(--dim);font-size:13px}
+.who{flex:none;font-size:12.5px;color:var(--dim);border:1px solid var(--line);border-radius:999px;padding:1px 9px}
+.detail{margin:8px 0 0 52px;color:var(--bad)}
+.shot{display:block;margin:10px 0 2px 52px;max-width:560px;cursor:zoom-in}
 .shot.big{max-width:none;margin-left:0;cursor:zoom-out}
-.shot img{display:block;width:100%;border:1px solid var(--line);border-radius:8px}
-.missing{margin:8px 0 0 54px;color:var(--muted);font-size:13px}
-footer{color:var(--muted);font-size:13px;margin-top:24px}
-@media (max-width:600px){.shot,.detail,.missing{margin-left:0}}
-@media print{details{display:block}.shot{max-width:420px;break-inside:avoid}body{background:#fff}}
+.shot img{display:block;width:100%;border:1px solid var(--line);border-radius:10px}
+.missing{margin:8px 0 0 52px;color:var(--dim);font-size:13px}
+footer{color:var(--dim);font-size:13.5px;margin-top:28px}
+@media (max-width:860px){.shell{grid-template-columns:minmax(0,1fr)}.rail-in{position:static;max-height:none;padding:24px max(5vw,16px)}.work{padding:24px max(5vw,16px) 56px}}
+@media (max-width:600px){.shot,.detail,.missing{margin-left:0}.test{padding:2px 14px 12px}}
+@media print{.shell{display:block}.rail{background:#fff;color:#000}.rail-in{position:static;max-height:none}.fig{background:#fff}.index a{color:#000}details{display:block}.shot{max-width:420px;break-inside:avoid}}
 """
 
 
@@ -249,43 +280,51 @@ def build_html(title: str, tests: list[dict[str, Any]], generated_at: str | None
         if isinstance((t.get("report") or {}).get("duration_ms"), (int, float))
     )
 
-    tiles = [f'<div class="tile"><b>{total}</b><span>test{"s" if total != 1 else ""}</span></div>']
+    figures = [(str(total), "test" if total == 1 else "tests", "")]
     for status in ("passed", "failed", "error", "blocked", "invalid"):
         if counts.get(status):
-            tiles.append(
-                f'<div class="tile {status}"><b>{counts[status]}</b>'
-                f'<span>{_e(_LABEL[status].lower())}</span></div>'
-            )
-    tiles.append(f'<div class="tile"><b>{_e(_duration(took) or "—")}</b><span>total time</span></div>')
+            figures.append((str(counts[status]), _LABEL[status].lower(), status))
+    figures.append((_duration(took) or "-", "total time", ""))
+    figures_html = "".join(
+        f'<div class="fig {cls}"><b>{_e(n)}</b><span>{_e(label)}</span></div>'
+        for n, label, cls in figures
+    )
 
-    index = ""
-    if total > 1:
-        rows = "".join(
-            f'<tr><td><span class="badge {_e((t.get("report") or {}).get("status", "error"))}">'
-            f'{_e(_LABEL.get((t.get("report") or {}).get("status", "error"), "?"))}</span></td>'
-            f'<td><a href="#test-{i}">{_e(t.get("name") or (t.get("report") or {}).get("plan"))}</a></td>'
-            f'<td>{_e(_duration((t.get("report") or {}).get("duration_ms")))}</td></tr>'
-            for i, t in enumerate(tests, 1)
-        )
-        index = f'<table class="index"><tbody>{rows}</tbody></table>'
+    index = "".join(
+        f'<li class="{_e((t.get("report") or {}).get("status", "error"))}">'
+        f'<a href="#test-{i}"><span class="dot"></span>'
+        f'<span class="nm">{_e(t.get("name") or (t.get("report") or {}).get("plan"))}</span>'
+        f'<span class="tm">{_e(_duration((t.get("report") or {}).get("duration_ms")))}</span></a></li>'
+        for i, t in enumerate(tests, 1)
+    )
+    state = "pass" if total and passed == total else "fail"
 
     images = _Images()
-    sections = "\n".join(_test_section(t, i, images) for i, t in enumerate(tests, 1))
+    # What went wrong is what the reader came for: when anything failed, only
+    # those are open; when everything passed, the first is.
+    all_passed = bool(total) and passed == total
+    sections = "\n".join(
+        _test_section(t, i, images, open_first=all_passed) for i, t in enumerate(tests, 1)
+    )
 
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{_e(title)} — QA Copilot report</title>
+<title>{_e(title)} - QA Copilot report</title>
 <style>{_CSS}</style></head>
-<body><main>
-<h1>{_e(title)}</h1>
-<p class="sub">{_e(verdict)} · {_e(generated_at)}</p>
-<div class="tiles">{"".join(tiles)}</div>
-{index}
+<body><div class="shell">
+<aside class="rail"><div class="rail-in">
+<div class="mark"><svg width="24" height="24" viewBox="0 0 26 26" aria-hidden="true"><rect width="26" height="26" rx="7" fill="#00a862"/><path d="M7.5 13.5l3.6 3.6L18.5 9" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>QA Copilot report</div>
+<div><h1>{_e(title)}</h1><p class="when">{_e(generated_at)}</p></div>
+<p class="verdict {state}">{_e(verdict)}</p>
+<div class="figs">{figures_html}</div>
+<nav aria-label="Tests"><ul class="index">{index}</ul></nav>
+<p class="note">Password fields are masked in every screenshot, and no credential is written to this file.</p>
+</div></aside>
+<main class="work">
 {sections}
-<footer>Made by QA Copilot. Password fields are masked in every screenshot, and no
-credential is written to this file. Click a screenshot to enlarge it.</footer>
-</main>
+<footer>One file: every screenshot is inside it, so it can be attached to a ticket or sent on as it is. Click a screenshot to enlarge it.</footer>
+</main></div>
 <script>document.addEventListener("click",function(e){{var f=e.target.closest(".shot");if(f)f.classList.toggle("big")}})</script>
 </body></html>
 """
