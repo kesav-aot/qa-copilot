@@ -19,7 +19,7 @@ dependencies = [
 demo = ["flask>=3.0"]
 vault = ["cryptography>=42"]
 excel = ["openpyxl>=3.1"]
-dev = ["pytest>=8.0", "pytest-asyncio>=0.23", "flask>=3.0", "openpyxl>=3.1"]
+dev = ["pytest>=9.2.0", "pytest-asyncio>=0.23", "flask>=3.0", "openpyxl>=3.1"]
 
 [project.scripts]
 qa-copilot = "qa_copilot.cli:main"
