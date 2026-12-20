@@ -3,6 +3,18 @@ updates:
   - package-ecosystem: pip
     directory: /
     schedule: { interval: weekly }
+    # The versions in pyproject.toml are floors: the oldest release each
+    # dependency may be, on a machine that has other packages too. Raise one
+    # only when the newest release no longer fits, not every time a newer one
+    # exists. CI installs the newest anyway, so that is what gets tested.
+    versioning-strategy: increase-if-necessary
+    groups:
+      python:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
+    # One pull request a week for every action, not one each.
+    groups:
+      actions:
+        patterns: ["*"]
