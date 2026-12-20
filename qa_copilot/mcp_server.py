@@ -46,7 +46,10 @@ mcp = MCPServer(
         "asked and writes an HTML report, which is opened in the user's browser. "
         "After every run, give the user the report link from html_report in "
         "your reply — always, whether or not they asked for a report or for "
-        "screenshots."
+        "screenshots. "
+        "NEW USERS: when someone is new, asks what you can do, how to use this, "
+        "or seems unsure what to ask, call getting_started and show its "
+        "next_step and a few example sentences, not a list of tool names."
     ),
 )
 
@@ -302,6 +305,45 @@ async def run_plain_test(
         headless: Run the browser headless.
     """
     return _safe(_deliver(await copilot().run_plain(text, environment, headless=headless)))
+
+
+@mcp.tool(annotations=_EXECUTES)
+async def check_test_strength(
+    text: str,
+    environment: str | None = None,
+    max_changes: int = 10,
+    break_app: bool = True,
+    max_app_breaks: int = 6,
+) -> str:
+    """Find out whether a plain-English test would notice if something broke.
+
+    Runs the test as written, then again with something broken each time:
+
+    - the test changed: an expected text turned to nonsense, one step skipped,
+      an account with fewer rights, nobody signed in, a check turned around;
+    - the application broken from outside, which works for any web app in any
+      language: one of the data requests the page made answers with a server
+      error, or with no data. The broken request is answered in the browser
+      and never reaches the server, so no data is changed.
+
+    Every break the test does NOT notice is listed with what it means and how
+    to fix it - show those to the human. Tests that change data are not
+    measured. Each break is a full browser run, so this takes a while; use it
+    on a test the human cares about, not after every edit.
+
+    Args:
+        text: The plain-English test file contents.
+        environment: Which environment to target.
+        max_changes: At most this many changes to the test (1-25).
+        break_app: Also break the application's data requests.
+        max_app_breaks: At most this many application breaks (0-25).
+    """
+    return _safe(
+        await copilot().check_strength(
+            text, environment=environment, max_changes=max_changes,
+            break_app=break_app, max_app_breaks=max_app_breaks,
+        )
+    )
 
 
 # --- test-case ingestion ---------------------------------------------------
@@ -585,6 +627,43 @@ def setup_status() -> str:
     return _safe(_setup.public_status())
 
 
+@mcp.tool(annotations=_READ_ONLY)
+def getting_started() -> str:
+    """How to use QA Copilot, fitted to this workspace: where things stand
+    (apps connected, accounts ready or waiting for a password, tests saved),
+    the one next step, sentences the person can say, and the ready-made
+    prompts in their assistant's menu. Call it when someone is new, asks what
+    you can do, or seems unsure what to ask. Names only, never a secret."""
+    from qa_copilot.guide import getting_started as guide
+
+    return _safe(guide(copilot()))
+
+
+def _register_task_prompts() -> None:
+    """Ready-made starting points in the host's menu, written for a person:
+    "Write a test", "Why did it fail?" and so on."""
+    from mcp.server.mcpserver.prompts.base import Prompt, PromptArgument
+
+    from qa_copilot.guide import PROMPTS
+
+    for spec in PROMPTS:
+        def render(_text=spec["text"], _names=tuple(a[0] for a in spec["args"]), **kwargs: str) -> str:
+            # An optional argument left out arrives missing, not empty.
+            values = {n: str(kwargs.get(n) or "").strip() for n in _names}
+            return _text.format(**values)
+
+        args = [
+            PromptArgument(name=n, description=d, required=r) for n, d, r in spec["args"]
+        ]
+        with contextlib.suppress(Exception):  # a menu entry must never stop the server
+            mcp.add_prompt(
+                Prompt(
+                    name=spec["name"], title=spec["title"], description=spec["description"],
+                    arguments=args, fn=render,
+                )
+            )
+
+
 def _register_skill_prompts() -> None:
     """Offer each built-in skill as a prompt, so it can be picked from the
     host's own menu as well as loaded by the model."""
@@ -603,6 +682,7 @@ def _register_skill_prompts() -> None:
             mcp.prompt(name=skill.name, description=skill.description[:400])(make(skill))
 
 
+_register_task_prompts()
 _register_skill_prompts()
 
 

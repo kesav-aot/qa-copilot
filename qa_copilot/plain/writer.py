@@ -42,6 +42,19 @@ def step_to_english(step: dict[str, Any]) -> str | None:
             return f"Log in as {step['identity']}"
         capability = str(step.get("capability", "")).replace("_", " ")
         return f"Log in as someone who can {capability}"
+    if action == "switch_actor":
+        if step.get("identity"):
+            return f"Switch to {step['identity']}"
+        capability = str(step.get("capability", "")).replace("_", " ")
+        return f"Switch to someone who can {capability}"
+    if action == "use_environment":
+        return f"Switch to the {step.get('environment')} app"
+    if action == "remember":
+        name = step.get("name")
+        if step.get("source") == "url_part":
+            return f"Remember the last part of the address as {name}"
+        kind = "number next to" if step.get("source") == "number" else "text of"
+        return f"Remember the {kind} {what} as {name}"
     if action == "navigate":
         return f"Go to {step.get('path')}"
     if action == "click":
@@ -66,6 +79,12 @@ def step_to_english(step: dict[str, Any]) -> str | None:
     if action == "wait_for":
         if step.get("url_contains"):
             return f"Wait for the page to show {step['url_contains']}"
+        if step.get("reload_every_s") or (step.get("timeout_ms") or 0) > 15_000:
+            seconds = max(int(step.get("timeout_ms") or 0) // 1000, 1)
+            line = f"Wait up to {seconds} seconds for {what} to appear"
+            if step.get("reload_every_s"):
+                line += f", refreshing every {step['reload_every_s']} seconds"
+            return line
         return f"Wait for {what}"
     if action == "pause":
         return f"Wait {step.get('seconds')} seconds"
@@ -116,7 +135,7 @@ def to_plain_english(plan: dict[str, Any], todos: list[str] | None = None) -> st
         lines.append("")
         lines.append("// Before you rely on this test, please check:")
         for todo in todos:
-            lines.append(f"//   - {re.sub(r'\\s+', ' ', todo)}")
+            lines.append("//   - " + re.sub(r"\s+", " ", todo))
     if unwritable:
         lines.append("")
         lines.append(

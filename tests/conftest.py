@@ -22,30 +22,37 @@ def _free_port() -> int:
 
 
 @pytest.fixture(scope="session")
-def demo_server():
+def demo_server(tmp_path_factory):
     """Run the demo target app for the duration of the test session."""
     port = _free_port()
     env = {**os.environ, "FLASK_APP": "demo_app.app", "PYTHONPATH": str(ROOT)}
+    log_path = tmp_path_factory.mktemp("demo") / "demo.log"
+    log = open(log_path, "wb")  # noqa: SIM115 - closed when the session ends
     proc = subprocess.Popen(
         [sys.executable, "-m", "flask", "run", "--port", str(port), "--host", "127.0.0.1"],
         cwd=ROOT,
         env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=log,
+        stderr=subprocess.STDOUT,
     )
     base = f"http://127.0.0.1:{port}"
-    for _ in range(100):
+    # A fresh CI machine imports Flask cold: give it a minute, not seconds.
+    deadline = time.monotonic() + 60
+    while True:
         try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
                 break
         except OSError:
+            if proc.poll() is not None or time.monotonic() > deadline:  # pragma: no cover
+                proc.terminate()
+                log.close()
+                said = log_path.read_text(encoding="utf-8", errors="replace")[-2000:]
+                pytest.fail(f"demo app did not start. It said:\n{said}")
             time.sleep(0.1)
-    else:  # pragma: no cover
-        proc.terminate()
-        pytest.fail("demo app did not start")
     yield base
     proc.terminate()
     proc.wait(timeout=10)
+    log.close()
 
 
 @pytest.fixture(autouse=True)

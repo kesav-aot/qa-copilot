@@ -29,7 +29,8 @@ _FROM_DOTENV: set[str] = set()
 def load_dotenv(path: Path) -> None:
     if not path.is_file():
         return
-    for raw in path.read_text(encoding="utf-8").splitlines():
+    # Equivalent spellings of one codec, so not worth mutating.
+    for raw in path.read_text(encoding="utf-8").splitlines():  # pragma: no mutate
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue

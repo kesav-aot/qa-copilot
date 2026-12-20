@@ -131,13 +131,13 @@ def test_the_bundled_english_tests_all_compile(copilot):
     files = sorted((ROOT / "english-tests").glob("*.txt"))
     assert files, "expected sample plain-English tests in english-tests/"
     for path in files:
-        compiled = copilot.compile_plain(path.read_text(), name=path.stem)
+        compiled = copilot.compile_plain(path.read_text(encoding="utf-8"), name=path.stem)
         assert compiled["understood"], (path.name, compiled["tests"][0]["problems"])
 
 
 async def test_the_bundled_english_tests_all_pass(copilot):
     for path in sorted((ROOT / "english-tests").glob("*.txt")):
-        result = await copilot.run_plain(path.read_text(), name=path.stem)
+        result = await copilot.run_plain(path.read_text(encoding="utf-8"), name=path.stem)
         assert result["overall"] == "passed", (path.name, result)
 
 

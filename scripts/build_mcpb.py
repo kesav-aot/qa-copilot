@@ -15,12 +15,21 @@ import sys
 import zipfile
 from pathlib import Path
 
+# A Windows pipe defaults to the ANSI code page, which cannot print this
+# script's arrows and dashes. Say it in UTF-8 instead of crashing.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 ROOT = Path(__file__).resolve().parent.parent
 PKG = ROOT / "packaging" / "mcpb"
 DIST = ROOT / "dist"
 
 # Copied into the bundle as the starting workspace. The demo environment means a
 # freshly installed extension has something that works before it is configured.
+# Files that must run on a Mac or Linux once unzipped.
+EXECUTABLE = {"bin/qa-copilot-launch"}
+
 CONFIG_DEFAULTS = ["environments.yaml", "identities.yaml", "settings.yaml", "suites.yaml"]
 
 # Anything matching these never belongs in a distributed artifact.
@@ -39,7 +48,7 @@ def _copy_tree(src: Path, dst: Path) -> None:
 
 
 def build() -> Path:
-    manifest = json.loads((PKG / "manifest.json").read_text())
+    manifest = json.loads((PKG / "manifest.json").read_text(encoding="utf-8"))
     version = manifest["version"]
 
     stage = DIST / "stage"
@@ -85,7 +94,7 @@ def build() -> Path:
             shutil.copy2(ROOT / "docs" / name, docs / name)
 
     # 4. the stamp the launcher compares against, to know when to reinstall
-    (stage / "VERSION").write_text(version)
+    (stage / "VERSION").write_text(version, encoding="utf-8")
 
     out = DIST / f"qa-copilot-{version}.mcpb"
     if out.exists():
@@ -93,11 +102,13 @@ def build() -> Path:
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
         for path in sorted(stage.rglob("*")):
             if path.is_file():
-                info = zipfile.ZipInfo(str(path.relative_to(stage)))
+                name = path.relative_to(stage).as_posix()
+                info = zipfile.ZipInfo(name)
                 info.compress_type = zipfile.ZIP_DEFLATED
-                # Preserve the executable bit; a launcher that arrives without
-                # it fails at install time with a bare "permission denied".
-                mode = path.stat().st_mode & 0o777
+                # Set the modes rather than copy them: Windows has no executable
+                # bit, and a launcher that arrives without one fails at install
+                # time with a bare "permission denied" on a Mac or Linux.
+                mode = 0o755 if name in EXECUTABLE else 0o644
                 info.external_attr = (mode | 0o100000) << 16
                 zf.writestr(info, path.read_bytes())
 
@@ -109,5 +120,5 @@ if __name__ == "__main__":
     bundle = build()
     size = bundle.stat().st_size / 1024
     print(f"built {bundle.relative_to(ROOT)}  ({size:.0f} KB)")
-    print("install: double-click it, or Claude Desktop → Settings → Extensions")
+    print("install: double-click it, or Claude Desktop > Settings > Extensions")
     sys.exit(0)

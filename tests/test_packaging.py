@@ -79,7 +79,7 @@ def test_the_bundle_carries_every_skill_inside_the_package(bundle):
 def test_the_package_is_told_to_install_the_skill_files():
     """Copied into the source tree is not enough: setuptools installs only the
     data files it is told about, and would leave the Markdown behind."""
-    assert 'qa_copilot = ["builtin_skills/*/*.md"]' in (ROOT / "pyproject.toml").read_text()
+    assert 'qa_copilot = ["builtin_skills/*/*.md"]' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 
 
 def test_the_launcher_stays_executable_through_the_zip(bundle):
@@ -91,7 +91,7 @@ def test_the_release_check_runs_with_only_the_standard_library():
     """The first release failed here: the check imported PyYAML, which a bare
     runner does not have. The build itself is stdlib-only, and the gate in
     front of publishing has to be too, or it is a dependency on CI luck."""
-    source = (ROOT / "scripts" / "check_mcpb.py").read_text()
+    source = (ROOT / "scripts" / "check_mcpb.py").read_text(encoding="utf-8")
     for banned in ("import yaml", "import requests", "from yaml"):
         assert banned not in source, f"check_mcpb.py must not {banned}"
 

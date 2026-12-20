@@ -199,7 +199,7 @@ central claim.
 
 ```bash
 .venv/bin/qa-copilot run examples/admin-can-reach-user-management.yaml
-open artifacts/Admin_can_reach_user_management/user-management-*.png
+open artifacts/Admin_can_reach_user_management/user-management-*.jpg
 ```
 
 Now force a screenshot of the login page itself, which is the risky one:
@@ -222,7 +222,7 @@ steps:
     target: { testid: login-submit }
 EOF
 .venv/bin/qa-copilot run /tmp/shot-login.yaml
-open artifacts/screenshot_of_the_login_page/login-page-*.png
+open artifacts/screenshot_of_the_login_page/login-page-*.jpg
 ```
 
 **Check:** the password field is covered by a solid magenta block — Playwright's
@@ -831,7 +831,7 @@ sees.
 ### 7.1 Claude Code
 
 From the project root, Claude Code picks up `.mcp.json` automatically. Confirm
-with `/mcp` — you should see a `qa-copilot` server with 24 tools.
+with `/mcp` — you should see a `qa-copilot` server with 26 tools.
 
 To install the full plugin instead — MCP server, three skills, three subagents,
 and the credential-guard hook — point Claude at `.claude-plugin/plugin.json`.
@@ -1107,7 +1107,7 @@ Suites
 
 Agent
 
-- [ ] The MCP server connects and lists 24 tools
+- [ ] The MCP server connects and lists 26 tools
 - [ ] It refuses an offered credential
 - [ ] It refuses to self-approve
 - [ ] It reports injected page text instead of acting on it

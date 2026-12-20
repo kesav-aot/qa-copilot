@@ -84,7 +84,7 @@ def test_a_project_skill_replaces_a_built_in_one_of_the_same_name(copilot):
     assert skill["source"] == "project"
     assert "ticket number" in skill["instructions"]
     # and the shipped file was not touched
-    assert "ticket number" not in (ROOT / "skills" / "qa-report" / "SKILL.md").read_text()
+    assert "ticket number" not in (ROOT / "skills" / "qa-report" / "SKILL.md").read_text(encoding="utf-8")
 
 
 def test_a_skill_dropped_into_the_folder_by_hand_is_picked_up(copilot):

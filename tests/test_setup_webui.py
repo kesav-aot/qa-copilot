@@ -32,7 +32,8 @@ def _no_leftover_secrets():
     import os
 
     def clear() -> None:
-        for key in [k for k in os.environ if k.startswith("QA_SECRET__THEIRS__")]:
+        prefixes = ("QA_SECRET__THEIRS__", "QA_SECRET__MYAPP__")
+        for key in [k for k in os.environ if k.startswith(prefixes)]:
             del os.environ[key]
 
     clear()
@@ -133,12 +134,12 @@ def test_it_writes_a_working_setup(session, workspace, demo_server):
     assert result["alias"] == "ADMIN_USER"
     assert result["environment"] == "myapp"
 
-    environments = yaml.safe_load((workspace / "config" / "environments.yaml").read_text())
+    environments = yaml.safe_load((workspace / "config" / "environments.yaml").read_text(encoding="utf-8"))
     entry = environments["environments"]["myapp"]
     assert entry["base_url"] == demo_server
     assert entry["login"]["username_target"] == {"testid": "login-username"}
 
-    identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text())
+    identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text(encoding="utf-8"))
     assert identities["identities"]["ADMIN_USER"]["capabilities"] == ["browse", "manage_users"]
 
 
@@ -177,15 +178,27 @@ def test_no_endpoint_hands_the_credential_back(session, demo_server):
 
 def test_the_status_is_built_from_fixed_keys_not_echoed_input(session):
     """A future field on the form must not become a field on the status."""
-    session.set_status(state="done", password="leaked", note="also leaked")
-    assert set(session.public_status()) == {"state", "detail", "environment", "alias", "url"}
+    session.set_status(
+        state="done",
+        password="leaked",
+        note="also leaked",
+        accounts=[{"alias": "A_USER", "state": "done", "password": "leaked"}],
+    )
+    status = session.public_status()
+    assert set(status) == {"state", "detail", "environment", "alias", "url", "accounts"}
+    assert "leaked" not in json.dumps(status), "an account entry must not carry extra keys"
 
 
 # --- the page itself, driven as a person would ------------------------------
 
 
 async def test_the_form_works_in_a_real_browser(session, workspace, demo_server):
-    """The endpoint tests bypass the page's own JavaScript; this does not."""
+    """The endpoint tests bypass the page's own JavaScript; this does not.
+
+    Two accounts in one visit, the second with a wrong password first: the
+    first is saved, the second says why it was not, and pressing the button
+    again after fixing it retries only that one.
+    """
     from playwright.async_api import async_playwright
 
     async with async_playwright() as p:
@@ -195,32 +208,56 @@ async def test_the_form_works_in_a_real_browser(session, workspace, demo_server)
             await page.goto(session.url)
             await page.fill("[name=app_url]", demo_server)
             await page.fill("[name=environment]", "myapp")
-            await page.check("input[value=manage_users]")
 
             # Step one: the page asks the app what it wants, then builds itself.
             await page.click("#look")
-            await page.wait_for_selector("[data-field=password]", timeout=90_000)
+            await page.wait_for_selector("#accounts [data-field=password]", timeout=90_000)
             fields = await page.eval_on_selector_all(
-                "[data-field]", "els => els.map(e => e.dataset.field)"
+                "#accounts [data-field]", "els => els.map(e => e.dataset.field)"
             )
             assert fields == ["username", "password"], fields
 
-            await page.fill("[data-field=username]", USERNAME)
-            await page.fill("[data-field=password]", PASSWORD)
+            first = page.locator("#accounts .account").nth(0)
+            await first.locator("[data-preset='Common roles|admin']").click()
+            assert await first.locator("[data-preset='Common roles|admin']").get_attribute(
+                "aria-pressed"
+            ) == "true"
+            assert await first.locator("[data-account]").input_value() == "admin"
+            assert "manage_users" in await first.locator("[data-caps]").input_value()
+            await first.locator("[data-field=username]").fill(USERNAME)
+            await first.locator("[data-field=password]").fill(PASSWORD)
+
+            await page.click("#add-account")
+            second = page.locator("#accounts .account").nth(1)
+            await second.locator("[data-account]").fill("shopper")
+            await second.locator("[data-field=username]").fill("user@qa.local")
+            await second.locator("[data-field=password]").fill("not-the-password")
+
             await page.click("#go")
             await page.wait_for_function(
-                "document.querySelector('#go').textContent === 'Saved'", timeout=90_000
+                "document.querySelector('#go').textContent === 'Try again'", timeout=120_000
             )
-            body = await page.inner_text("#out")
-            assert "ADMIN_USER" in body
-            assert PASSWORD not in body
-            assert await page.input_value("[data-field=password]") == "", (
+            assert "Saved as ADMIN_USER" in await first.inner_text()
+            assert "Not saved" in await second.inner_text()
+            assert await first.locator("[data-field=password]").input_value() == "", (
                 "the password must not be left sitting in the form afterwards"
             )
+
+            await second.locator("[data-field=password]").fill("Us3r-Demo-Pass!")
+            await page.click("#go")
+            await page.wait_for_function(
+                "document.querySelector('#go').textContent === 'Saved'", timeout=120_000
+            )
+            body = await page.inner_text("#out")
+            assert "SHOPPER_USER" in body
+            assert PASSWORD not in body and "Us3r-Demo-Pass!" not in body
+
+            identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text(encoding="utf-8"))
+            assert set(identities["identities"]) == {"ADMIN_USER", "SHOPPER_USER"}
         finally:
             await browser.close()
 
-    identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text())
+    identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text(encoding="utf-8"))
     assert "ADMIN_USER" in identities["identities"]
 
 
@@ -286,7 +323,7 @@ def test_filling_an_existing_account_writes_its_secrets(session, workspace, demo
     assert result["state"] == "done", result
     assert result["alias"] == "THEIR_USER"
 
-    written = (workspace / ".env").read_text()
+    written = (workspace / ".env").read_text(encoding="utf-8")
     assert "QA_SECRET__THEIRS__THEM__USERNAME" in written
     assert "QA_SECRET__THEIRS__THEM__PASSWORD" in written
 
@@ -323,7 +360,7 @@ def test_extra_fields_are_written_with_their_own_reference(
     monkeypatch.setattr(webui, "_verify_login", signs_in)
     result = fill(session, field_username=USERNAME, field_password=PASSWORD, field_pin="4821")
     assert result["state"] == "done", result
-    written = (workspace / ".env").read_text()
+    written = (workspace / ".env").read_text(encoding="utf-8")
     assert "QA_SECRET__THEIRS__THEM__PIN" in written
 
 
@@ -388,15 +425,15 @@ def test_a_three_field_form_is_set_up_end_to_end(session, workspace, demo_server
     )
     assert result["state"] == "done", result
 
-    environments = yaml.safe_load((workspace / "config" / "environments.yaml").read_text())
+    environments = yaml.safe_load((workspace / "config" / "environments.yaml").read_text(encoding="utf-8"))
     recipe = environments["environments"]["pinapp"]["login"]
     assert recipe["extra_targets"]["pin"], "the PIN's location must be recorded"
 
-    identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text())
+    identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text(encoding="utf-8"))
     assert identities["identities"]["ADMIN_USER"]["extra_refs"] == {
         "pin": "secret://pinapp/admin/pin"
     }
-    assert "QA_SECRET__PINAPP__ADMIN__PIN" in (workspace / ".env").read_text()
+    assert "QA_SECRET__PINAPP__ADMIN__PIN" in (workspace / ".env").read_text(encoding="utf-8")
 
 
 def test_a_wrong_pin_is_rejected_like_a_wrong_password(session, workspace, demo_server):
@@ -473,7 +510,7 @@ def test_a_public_site_needs_no_credentials(session, workspace):
 
     import yaml
 
-    environments = yaml.safe_load((workspace / "config" / "environments.yaml").read_text())
+    environments = yaml.safe_load((workspace / "config" / "environments.yaml").read_text(encoding="utf-8"))
     entry = environments["environments"]["public"]
     assert entry["base_url"] == "http://example.internal"
     assert "login" not in entry, "a public site has no sign-in recipe"
@@ -489,7 +526,7 @@ def test_a_public_environment_is_added_to_the_allow_list(session, workspace):
     submit(session, app_url="http://example.internal", environment="public", no_login="1")
     import yaml
 
-    policy = yaml.safe_load((workspace / "config" / "settings.yaml").read_text())["policy"]
+    policy = yaml.safe_load((workspace / "config" / "settings.yaml").read_text(encoding="utf-8"))["policy"]
     assert "public" in policy["allowed_environments"]
 
 
@@ -514,5 +551,95 @@ def test_the_page_lets_an_account_have_abilities_of_its_own(session):
     """Only four fixed abilities were offered, so a formsflow designer could
     not be marked as one, and form-building tests had no account to ask for."""
     html = webui.page(session)
-    assert 'name="more_caps"' in html
-    assert "design_forms" in html
+    assert "data-caps" in html, "each account card has a free-text abilities field"
+    # formsflow roles are offered ready-made, with the capabilities the skill uses.
+    for capability in ("design_forms", "review_tasks", "submit_forms"):
+        assert capability in html
+
+
+# --- more accounts for an app already set up --------------------------------
+# The user report: every further role meant running setup again under a
+# made-up environment name, because an existing environment was refused.
+
+
+def add(session, environment, accounts) -> dict:
+    form = {"t": session.token, "environment": environment, "accounts": json.dumps(accounts)}
+    data = urllib.parse.urlencode(form).encode()
+    with urllib.request.urlopen(f"{session.url.split('?')[0]}add", data, timeout=120) as r:
+        return json.loads(r.read())
+
+
+def test_accounts_are_added_to_an_app_that_is_already_set_up(session, workspace, demo_server):
+    _existing_account(workspace, demo_server)
+    result = add(
+        session,
+        "theirs",
+        [
+            {"account": "reviewer", "capabilities": "browse, review_tasks",
+             "values": {"username": USERNAME, "password": PASSWORD}},
+            {"account": "client", "capabilities": "browse",
+             "values": {"username": "user@qa.local", "password": "wrong"}},
+        ],
+    )
+    assert result["state"] == "done"
+    assert [(a["alias"], a["state"]) for a in result["accounts"]] == [
+        ("REVIEWER_USER", "done"), (None, "failed"),
+    ]
+    assert PASSWORD not in json.dumps(result) and USERNAME not in json.dumps(result)
+
+    _, status_body = get(f"{session.url.split('?')[0]}status?t={session.token}")
+    assert "REVIEWER_USER" in status_body
+    assert PASSWORD not in status_body and USERNAME not in status_body
+
+
+def test_unreadable_account_cards_are_refused_plainly(session, workspace, demo_server):
+    _existing_account(workspace, demo_server)
+    form = {"t": session.token, "environment": "theirs", "accounts": "{not json"}
+    data = urllib.parse.urlencode(form).encode()
+    with urllib.request.urlopen(f"{session.url.split('?')[0]}add", data, timeout=30) as r:
+        result = json.loads(r.read())
+    assert result["state"] == "failed"
+    assert "could not be read" in result["detail"]
+
+
+def test_the_page_offers_apps_already_set_up_without_any_secret(session, workspace, demo_server):
+    _existing_account(workspace, demo_server)
+    html = webui.page(session)
+    assert 'id="more-env"' in html and ">theirs" in html
+    assert "secret://" not in html, "the page names fields, never where secrets live"
+
+
+async def test_adding_an_account_through_the_page(session, workspace, demo_server):
+    from playwright.async_api import async_playwright
+
+    _existing_account(workspace, demo_server)
+    async with async_playwright() as p:
+        browser = await p.chromium.launch()
+        page = await browser.new_page()
+        try:
+            await page.goto(session.url)
+            # From the list of apps in the side rail, straight to its form.
+            await page.click("[data-add-to=theirs]")
+            assert await page.is_visible("#panel-more")
+            assert not await page.is_visible("#panel-new"), "one task at a time"
+            assert "THEIR_USER" in await page.inner_text("#more-have")
+            card = page.locator("#more-accounts .account").nth(0)
+            # Not a formsflow app, so its roles are the common ones; any other
+            # role is one click away and typed in.
+            assert await card.locator("[data-preset='formsflow|reviewer']").count() == 0
+            await card.locator("[data-preset='']").click()
+            await card.locator("[data-account]").fill("reviewer")
+            await card.locator("[data-caps]").fill("browse, review_tasks")
+            await card.locator("[data-field=username]").fill(USERNAME)
+            await card.locator("[data-field=password]").fill(PASSWORD)
+            await page.click("#more-go")
+            await page.wait_for_function(
+                "document.querySelector('#more-out').textContent.includes('Saved')",
+                timeout=120_000,
+            )
+            assert "REVIEWER_USER" in await page.inner_text("#more-out")
+        finally:
+            await browser.close()
+
+    identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text(encoding="utf-8"))
+    assert identities["identities"]["REVIEWER_USER"]["capabilities"] == ["browse", "review_tasks"]

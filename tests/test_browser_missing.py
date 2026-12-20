@@ -67,7 +67,7 @@ async def test_a_missing_browser_is_explained_in_plain_language(monkeypatch, tmp
 
 def test_the_launcher_does_not_decide_from_the_cache_directory():
     """The regression itself. `[ ! -d $BROWSERS ]` is what caused this."""
-    text = LAUNCHER.read_text()
+    text = LAUNCHER.read_text(encoding="utf-8")
     install = [ln for ln in text.splitlines() if "playwright install" in ln and not ln.strip().startswith("#")]
     assert install, "the launcher must fetch the browser"
     assert not re.search(r"if \[ ! -d \"\$BROWSERS\"", text), (
@@ -77,15 +77,15 @@ def test_the_launcher_does_not_decide_from_the_cache_directory():
 
 def test_the_launcher_keeps_the_download_log():
     """Sent to /dev/null, a failed download leaves no evidence at all."""
-    text = LAUNCHER.read_text()
+    text = LAUNCHER.read_text(encoding="utf-8")
     assert "browser-install.log" in text
     assert "playwright install chromium >/dev/null" not in text
 
 
 def test_both_launchers_agree():
-    assert "playwright install chromium" in LAUNCHER.read_text()
-    assert "playwright" in LAUNCHER_PS1.read_text()
-    assert "browser-install.log" in LAUNCHER_PS1.read_text()
+    assert "playwright install chromium" in LAUNCHER.read_text(encoding="utf-8")
+    assert "playwright" in LAUNCHER_PS1.read_text(encoding="utf-8")
+    assert "browser-install.log" in LAUNCHER_PS1.read_text(encoding="utf-8")
 
 
 # --- the crash Sonal's Desktop log showed -----------------------------------
@@ -96,19 +96,19 @@ def test_both_launchers_agree():
 
 
 def test_provisioning_is_serialised():
-    text = LAUNCHER.read_text()
+    text = LAUNCHER.read_text(encoding="utf-8")
     assert "setup.lock" in text, "two launchers must not install at once"
     assert "mkdir \"$LOCK\"" in text, "the lock must be taken atomically"
     assert "rmdir" in text, "and released"
 
 
 def test_a_stale_lock_does_not_block_forever():
-    assert "-mmin +10" in LAUNCHER.read_text(), "a lock from a dead process must expire"
+    assert "-mmin +10" in LAUNCHER.read_text(encoding="utf-8"), "a lock from a dead process must expire"
 
 
 def test_the_launcher_never_execs_into_nothing():
     """The silent failure. Without this the host says only 'exited early'."""
-    text = LAUNCHER.read_text()
+    text = LAUNCHER.read_text(encoding="utf-8")
     exec_line = next(ln for ln in text.splitlines() if ln.startswith("exec "))
     assert '"$SERVER"' in exec_line
     assert "-x \"$SERVER\"" in text, "the server must be checked before exec"
@@ -117,13 +117,13 @@ def test_the_launcher_never_execs_into_nothing():
 
 def test_the_browser_is_verified_once_per_version_not_every_start():
     """Every start paying for a 500 MB check is what made the upgrade fragile."""
-    text = LAUNCHER.read_text()
+    text = LAUNCHER.read_text(encoding="utf-8")
     assert "browser-verified-$VERSION" in text
     assert "nohup" in text, "the download must outlive the shell, not share its fate"
 
 
 def test_both_launchers_have_the_same_protections():
-    ps1 = LAUNCHER_PS1.read_text()
+    ps1 = LAUNCHER_PS1.read_text(encoding="utf-8")
     assert "setup.lock" in ps1
     assert "browser-verified-" in ps1
     assert "the server is missing at" in ps1

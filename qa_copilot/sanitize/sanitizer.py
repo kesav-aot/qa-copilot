@@ -107,5 +107,28 @@ def scrub(obj: Any, _depth: int = 0) -> Any:
 def contains_secret(obj: Any) -> bool:
     """True if a known secret value survives in the structure. Used by tests and
     by the MCP output guard as a last-chance tripwire."""
-    text = obj if isinstance(obj, str) else repr(obj)
-    return any(v in text for v in _registry.known_values())
+    values = _registry.known_values()
+    if not values:
+        return False
+    # Each string as it really is: repr() of a structure escapes characters,
+    # so a password with a backslash in it would not match its own repr.
+    return any(v in text for text in _texts(obj) for v in values)
+
+
+def _texts(obj: Any, seen: set[int] | None = None):
+    """Every string inside ``obj``; for anything else, both its str() and repr()."""
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, bytes):
+        # Not UTF-8 throughout? Still look at the parts that are.
+        yield obj.decode("utf-8", "replace")  # pragma: no mutate - "UTF-8" is the same codec
+    elif isinstance(obj, (dict, list, tuple, set, frozenset)):
+        seen = set() if seen is None else seen
+        if id(obj) in seen:  # a structure that contains itself
+            return
+        seen.add(id(obj))
+        for item in obj.items() if isinstance(obj, dict) else obj:
+            yield from _texts(item, seen)
+    else:
+        yield str(obj)
+        yield repr(obj)

@@ -7,10 +7,12 @@ import pytest
 from qa_copilot.plain import Context, compile_line, phrasebook
 from qa_copilot.plain.grammar import RULES
 
+# A workspace with the shape the examples describe: several roles, and
+# several applications that work together (web, bpm, analytics).
 CTX = Context(
-    identities=["ADMIN_USER", "STANDARD_USER"],
-    capabilities=["browse", "create_order", "manage_settings", "manage_users"],
-    environments=["demo"],
+    identities=["ADMIN_USER", "STANDARD_USER", "REVIEWER_USER"],
+    capabilities=["browse", "create_order", "manage_settings", "manage_users", "review_tasks"],
+    environments=["demo", "web", "bpm", "analytics"],
     default_environment="demo",
 )
 

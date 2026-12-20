@@ -21,6 +21,13 @@ def _width() -> int:
 
 # --- turning a DSL step back into English ----------------------------------
 
+def _span(ms: Any) -> str:
+    seconds = int(ms or 0) // 1000
+    if seconds >= 60 and seconds % 60 == 0:
+        return f"{seconds // 60} minute{'s' if seconds != 60 else ''}"
+    return f"{seconds} seconds"
+
+
 def describe_step(step: dict[str, Any]) -> str:
     """Say what a plan step does, without DSL vocabulary."""
     action = step.get("action")
@@ -41,6 +48,17 @@ def describe_step(step: dict[str, Any]) -> str:
         if step.get("identity"):
             return f"log in as {step['identity']}"
         return f"log in as someone who can {str(step.get('capability', '')).replace('_', ' ')}"
+    if action == "switch_actor":
+        if step.get("identity"):
+            return f"switch to {step['identity']}"
+        return f"switch to whoever can {str(step.get('capability', '')).replace('_', ' ')}"
+    if action == "use_environment":
+        return f"carry on in {step.get('environment')}"
+    if action == "remember":
+        if step.get("source") == "url_part":
+            return f"remember the last part of the address as {{{step.get('name')}}}"
+        what = "the number in" if step.get("source") == "number" else "the text of"
+        return f"remember {what} {where()} as {{{step.get('name')}}}"
     if action == "navigate":
         return f"go to {step.get('path')}"
     if action == "click":
@@ -69,6 +87,11 @@ def describe_step(step: dict[str, Any]) -> str:
     if action == "wait_for":
         if step.get("url_contains"):
             return f"wait for the address to contain {step['url_contains']}"
+        if step.get("reload_every_s"):
+            return (
+                f"wait up to {_span(step.get('timeout_ms'))} for {where()}, "
+                f"refreshing every {step['reload_every_s']}s"
+            )
         return f"wait for {where()}"
     if action == "pause":
         return f"wait {step.get('seconds')} seconds"
@@ -94,6 +117,22 @@ def describe_step(step: dict[str, Any]) -> str:
         if kind == "not_visible":
             return f"check {where()} is NOT on the page"
     return str(action)
+
+
+def step_context(entries: list[dict[str, Any]]) -> list[str]:
+    """For each step, "as REVIEWER_USER", "in bpm" or both - but only when the
+    test has more than one person or app. A one-person test reads as before."""
+    people = {e.get("actor") for e in entries if e.get("actor")}
+    apps = {e.get("app") for e in entries if e.get("app")}
+    labels = []
+    for e in entries:
+        bits = []
+        if len(people) > 1 and e.get("actor"):
+            bits.append(f"as {e['actor']}")
+        if len(apps) > 1 and e.get("app"):
+            bits.append(f"in {e['app']}")
+        labels.append(", ".join(bits))
+    return labels
 
 
 # --- rendering a run --------------------------------------------------------
@@ -146,10 +185,12 @@ def render_report(report: dict[str, Any], plan: dict[str, Any] | None = None) ->
 
     plan_steps = (plan or {}).get("steps") or []
     results = report.get("steps") or []
-    for entry in results:
+    for entry, where in zip(results, step_context(results)):
         index = entry.get("index")
         source = plan_steps[index] if isinstance(index, int) and index < len(plan_steps) else {}
         text = describe_step(source) if source else entry.get("action", "")
+        if where:
+            text = f"{text}   [{where}]"
         mark = TICK if entry.get("status") == "passed" else CROSS
         took = entry.get("duration_ms")
         suffix = f"   {took}ms" if isinstance(took, int) and took > 400 else ""

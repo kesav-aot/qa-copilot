@@ -69,6 +69,15 @@ _TEST_ID = re.compile(r"^\s*(?:[A-Z][A-Z0-9]*-\d+|TC[-_]?\d+)\s*[:\-–]\s*")
 class Line:
     number: int
     text: str
+    indent: int = 0
+
+
+# "In bpm:" opens a block of indented steps that run in another application;
+# "In bpm: Go to /tasks" is the one-line form.
+_IN_APP = re.compile(
+    r"(?i)^in\s+(?:the\s+)?(?P<app>[\w.-]+)"
+    r"(?:\s+(?:app|application|site|environment|system))?\s*:\s*(?P<rest>.*)$"
+)
 
 
 @dataclass
@@ -226,7 +235,11 @@ def _split_tests(text: str) -> list[tuple[str | None, dict[str, str], list[Line]
             continue
 
         numbered = _NUMBERED.match(raw)
-        lines.append(Line(number, (numbered.group("body") if numbered else stripped).strip()))
+        expanded = raw.expandtabs(4)
+        indent = len(expanded) - len(expanded.lstrip())
+        lines.append(
+            Line(number, (numbered.group("body") if numbered else stripped).strip(), indent)
+        )
 
     flush()
     return blocks
@@ -265,6 +278,51 @@ def compile_line(text: str, ctx: Context) -> Built | None:
     return None
 
 
+def _who(step: dict[str, Any], environment: str, ctx: "Context") -> str:
+    """The account a login or switch step means, as far as can be told now."""
+    if step.get("identity"):
+        return step["identity"]
+    broker = getattr(ctx, "_broker", None)
+    if broker is not None:
+        try:
+            return broker.resolve(
+                identity=None, capability=step.get("capability"), environment=environment
+            ).alias
+        except Exception:  # noqa: BLE001 - unknown here; the run decides
+            pass
+    return "can:" + str(step.get("capability"))
+
+
+def _signed_in_already(
+    switch: dict[str, Any], steps: list[dict[str, Any]], current: str, ctx: "Context"
+) -> bool:
+    """Whether an earlier step signed in the person a 'Switch to' names."""
+    env = current
+    signed: set[str] = set()
+    for step in steps:
+        if step.get("action") == "use_environment":
+            env = step["environment"]
+        elif step.get("action") == "authenticate":
+            signed.add(_who(step, env, ctx))
+            if step.get("capability"):
+                signed.add("can:" + step["capability"])
+    if not signed:
+        return False
+    if _who(switch, current, ctx) in signed:
+        return True
+    capability = switch.get("capability")
+    if capability and "can:" + capability in signed:
+        return True
+    # A switch by capability to someone signed in by name: the run can tell.
+    broker = getattr(ctx, "_broker", None)
+    if capability and broker is not None:
+        for alias in signed:
+            known = broker.config.identities.get(alias)
+            if known is not None and capability in known.capabilities:
+                return True
+    return capability is not None and broker is None
+
+
 def compile_text(text: str, ctx: Context, default_name: str = "Untitled test") -> CompileResult:
     result = CompileResult()
 
@@ -284,7 +342,76 @@ def compile_text(text: str, ctx: Context, default_name: str = "Untitled test") -
             )
 
         steps: list[dict[str, Any]] = []
+        current = environment
+        # Open "In <app>:" blocks: (indent of the In line, its line, the app
+        # to go back to, how many steps were in the block).
+        blocks: list[list[Any]] = []
+
+        def close_block() -> None:
+            nonlocal current
+            indent, opener, back, count = blocks.pop()
+            if count == 0:
+                compiled.problems.append(
+                    Problem(
+                        opener.number,
+                        opener.text,
+                        "nothing is indented under this line, so no step runs in that app",
+                        f"indent the steps for it, or write it on one line: "
+                        f"{opener.text.rstrip(':')} Go to /",
+                    )
+                )
+            steps.append({"action": "use_environment", "environment": back})
+            current = back
+
         for line in lines:
+            while blocks and line.indent <= blocks[-1][0]:
+                close_block()
+            for block in blocks:
+                block[3] += 1
+
+            in_app = _IN_APP.match(line.text)
+            if in_app and ctx.environments:
+                known = {e.lower(): e for e in ctx.environments}
+                app = known.get(in_app.group("app").lower())
+                if app is None:
+                    compiled.problems.append(
+                        Problem(
+                            line.number,
+                            line.text,
+                            f'there is no app called "{in_app.group("app")}"',
+                            f"apps you can use: {', '.join(ctx.environments)}",
+                        )
+                    )
+                    continue
+                rest = in_app.group("rest").strip()
+                if not rest:
+                    blocks.append([line.indent, line, current, 0])
+                    steps.append({"action": "use_environment", "environment": app})
+                    current = app
+                    compiled.readings.append(
+                        StepReading(line.number, line.text,
+                                    f"the indented steps below run in {app}", None)
+                    )
+                    continue
+                inner = compile_line(rest, ctx)
+                if inner is None or inner.error:
+                    compiled.problems.append(
+                        Problem(
+                            line.number,
+                            line.text,
+                            (inner.error if inner else None) or "I do not understand this line",
+                            (inner.suggestion if inner else None) or _suggest(rest),
+                        )
+                    )
+                    continue
+                steps.append({"action": "use_environment", "environment": app})
+                steps.extend(inner.steps)
+                steps.append({"action": "use_environment", "environment": current})
+                compiled.readings.append(
+                    StepReading(line.number, line.text, f"in {app}: {inner.explain}", inner.warning)
+                )
+                continue
+
             credential = _credential_problem(line, ctx)
             if credential:
                 compiled.problems.append(credential)
@@ -311,12 +438,31 @@ def compile_text(text: str, ctx: Context, default_name: str = "Untitled test") -
                     )
                 )
                 continue
+            switch = next((s for s in built.steps if s.get("action") == "switch_actor"), None)
+            if switch is not None and not _signed_in_already(switch, steps, current, ctx):
+                compiled.problems.append(
+                    Problem(
+                        line=line.number,
+                        text=line.text,
+                        message="nobody like that has signed in earlier in this test, "
+                        "so there is no one to switch to",
+                        suggestion="write 'Log in as ...' for them first; 'Switch to' "
+                        "is for going back to someone already signed in",
+                    )
+                )
+                continue
             steps.extend(built.steps)
+            for step in built.steps:
+                if step.get("action") == "use_environment":
+                    current = step["environment"]
             compiled.readings.append(
                 StepReading(line.number, line.text, built.explain, built.warning)
             )
             if built.warning:
                 compiled.warnings.append(f"line {line.number}: {built.warning}")
+
+        while blocks:
+            close_block()
 
         if not steps and not compiled.problems:
             compiled.problems.append(

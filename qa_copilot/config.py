@@ -45,6 +45,23 @@ class LoginRecipe(Base):
     success_url_contains: str | None = None
     success_target: Target | None = None
     failure_target: Target | None = None
+    sign_in_host: str | None = Field(
+        default=None,
+        description=(
+            "Where the form really is, after any redirect - a Keycloak host for "
+            "single sign-on. Two applications with the same sign_in_host share "
+            "accounts, which is how setup offers to reuse them."
+        ),
+    )
+    leaves_sign_in: bool = Field(
+        default=False,
+        description=(
+            "Signed in means: the browser left the sign-in page (and, when the "
+            "form is on another host, came back to the application) with no "
+            "error shown. Holds for every role, unlike success_url_contains, "
+            "which records where one particular account happened to land."
+        ),
+    )
 
 
 class ApiAuth(Base):
@@ -63,6 +80,14 @@ class Environment(Base):
     api_base_url: str | None = None
     login: LoginRecipe | None = None
     api_auth: ApiAuth = Field(default_factory=ApiAuth)
+    group: str | None = Field(
+        default=None,
+        description=(
+            "Applications that work together - formsflow web, its BPM and its "
+            "analytics - share a group, so a person (and the assistant) can see "
+            "which apps a test may cross between."
+        ),
+    )
     verify_tls: bool = Field(
         default=True,
         description=(
@@ -73,7 +98,10 @@ class Environment(Base):
     )
 
     def public_view(self) -> dict[str, Any]:
-        return {"name": self.name, "base_url": self.base_url}
+        view: dict[str, Any] = {"name": self.name, "base_url": self.base_url}
+        if self.group:
+            view["group"] = self.group
+        return view
 
 
 class Identity(Base):
@@ -91,6 +119,14 @@ class Identity(Base):
     )
     api_token_ref: str | None = None
     environments: list[str] = Field(default_factory=list)
+    landing_paths: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Where this account lands after signing in, per environment. A "
+            "reviewer and a client land on different pages, so this belongs to "
+            "the account, not to the environment's sign-in recipe."
+        ),
+    )
 
     def available_in(self, env: str) -> bool:
         return not self.environments or env in self.environments
@@ -114,6 +150,14 @@ class PolicyConfig(Base):
     )
     max_steps: int = 100
     allow_css_selectors: bool = True
+    allowed_hosts: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Hosts a pipeline may point an environment at with --base-url, as "
+            "patterns such as '*.preview.example.com'. Empty means no override "
+            "is accepted: an override decides where real credentials are typed."
+        ),
+    )
 
 
 class EvidenceConfig(Base):

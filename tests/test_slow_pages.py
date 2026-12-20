@@ -72,9 +72,9 @@ async def test_a_form_rendered_late_is_still_found(copilot):
 async def test_setup_completes_against_a_form_rendered_late(workspace, demo_server):
     assert await _wizard(workspace, demo_server, timeout_ms=60_000) == 0
 
-    environments = yaml.safe_load((workspace / "config" / "environments.yaml").read_text())
+    environments = yaml.safe_load((workspace / "config" / "environments.yaml").read_text(encoding="utf-8"))
     assert environments["environments"]["slow"]["base_url"] == demo_server
-    assert "QA_SECRET__SLOW__ADMIN__PASSWORD" in (workspace / ".env").read_text()
+    assert "QA_SECRET__SLOW__ADMIN__PASSWORD" in (workspace / ".env").read_text(encoding="utf-8")
 
 
 async def test_the_timeout_is_actually_honoured(workspace, demo_server):
@@ -141,7 +141,7 @@ def test_the_settings_file_actually_changes_the_timeout(tmp_path):
 def test_the_packaged_defaults_document_both_knobs():
     """Someone with a slow application has to be able to find them."""
     text = (Path(__file__).resolve().parents[1] / "packaging" / "config-defaults"
-            / "settings.yaml").read_text()
+            / "settings.yaml").read_text(encoding="utf-8")
     assert "timeout_ms:" in text
     assert "setup_timeout_ms:" in text
 
@@ -188,7 +188,7 @@ async def test_the_form_is_not_reloaded_before_it_is_filled(workspace, demo_serv
     """
     code, said = await _wizard_output(workspace, demo_server, "/once-login", 20_000)
     assert code == 0, said[-700:]
-    assert "QA_SECRET__TARGET__ADMIN__PASSWORD" in (workspace / ".env").read_text()
+    assert "QA_SECRET__TARGET__ADMIN__PASSWORD" in (workspace / ".env").read_text(encoding="utf-8")
 
 
 def _sso(demo_server: str, username: str, password: str, workspace):
@@ -222,15 +222,16 @@ def test_setup_accepts_an_absolute_sign_in_address(workspace, demo_server):
     result, app_url, sign_in = _sso(demo_server, USERNAME, PASSWORD, workspace)
     assert result["state"] == "done", result["detail"][-600:]
 
-    environments = yaml.safe_load((workspace / "config" / "environments.yaml").read_text())
+    environments = yaml.safe_load((workspace / "config" / "environments.yaml").read_text(encoding="utf-8"))
     entry = environments["environments"]["sso"]
     assert entry["base_url"] == app_url, "the app keeps its own address"
     assert entry["login"]["path"] == sign_in, "and the form keeps the one it was given"
     # Signed in means back in the app - so the page saved as proof of it is
     # the app's, never a page on the sign-in site.
-    assert entry["login"]["success_url_contains"] == "/listing"
+    assert entry["login"]["leaves_sign_in"] is True
 
-    identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text())
+    identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text(encoding="utf-8"))
+    assert identities["identities"]["DESIGNER_USER"]["landing_paths"] == {"sso": "/listing"}
     assert identities["identities"]["DESIGNER_USER"]["capabilities"] == ["browse", "design_forms"]
 
 

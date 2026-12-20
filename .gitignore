@@ -32,3 +32,6 @@ venv/
 
 # macOS.
 .DS_Store
+
+# Mutation testing working copy (mutmut run).
+mutants/

@@ -134,7 +134,7 @@ async def run_wizard(
 
         if not path.is_file():
             return {}
-        return (yaml.safe_load(path.read_text()) or {}).get(key) or {}
+        return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get(key) or {}
 
     if environment in _existing(environments_file, "environments"):
         _say(f"{RED}  There is already an environment called {environment!r}.{RESET}")
@@ -392,7 +392,10 @@ async def run_wizard(
         password_target=found.password.target,
         submit_target=found.submit.target,
         extra_targets={name: found.extras[name].target for name in extras},
-        success_url_contains=landed if landed != "/" else None,
+        # Not success_url_contains: that is where *this* account landed, and
+        # the next role added to this environment lands somewhere else.
+        leaves_sign_in=True,
+        sign_in_host=urlparse(form_url).netloc or None,
         failure_target=failure_target,
     )
     env_body = {
@@ -409,6 +412,8 @@ async def run_wizard(
         "password_ref": pass_ref,
         "environments": [environment],
     }
+    if landed != "/":
+        identity_body["landing_paths"] = {environment: landed}
     if extra_refs:
         identity_body["extra_refs"] = extra_refs
 

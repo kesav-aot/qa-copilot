@@ -48,6 +48,101 @@ def cmd_identities(args) -> int:
     return 0
 
 
+def cmd_roles(args) -> int:
+    """List the roles, or define one with no secret for each tester to complete."""
+    from qa_copilot.setup.accounts import define_role
+
+    if args.action == "add":
+        if not args.name or not args.environment:
+            print("usage: qa-copilot roles add NAME --environment APP --can a,b", file=sys.stderr)
+            return 2
+        result = define_role(
+            Path(args.config), args.environment, args.name, args.can or "browse", args.description
+        )
+        print(result["detail"], file=sys.stdout if result["state"] == "done" else sys.stderr)
+        return 0 if result["state"] == "done" else 1
+    _print(_copilot(args).list_identities(args.environment))
+    return 0
+
+
+def cmd_ci(args) -> int:
+    """Run tests the way a pipeline needs: exit code, JUnit, one report."""
+    from qa_copilot import ci
+
+    return asyncio.run(ci.main(_copilot(args), args))
+
+
+def cmd_ci_secrets(args) -> int:
+    """The secret variable names a pipeline must provide. Names, never values."""
+    from qa_copilot import ci
+
+    copilot = _copilot(args)
+    try:
+        items = ci.collect(
+            copilot, suites=args.suite or [], paths=args.tests or [], environment=args.environment
+        )
+    except ci.CIError as exc:
+        print(f"qa-copilot ci-secrets: {exc}", file=sys.stderr)
+        return 2
+    needed = ci.secret_names(copilot, items)
+    if args.json:
+        _print(needed)
+        return 0
+    if not needed:
+        print("These tests need no secrets.")
+        return 0
+    print("Add these as secret variables in your pipeline (names only - the values")
+    print("are the test accounts' credentials):\n")
+    for row in needed:
+        mark = "set    " if row["set"] else "MISSING"
+        print(f"  {mark}  {row['variable']:48}  ({row['account']})")
+    return 0 if all(r["set"] for r in needed) else 1
+
+
+def cmd_strength(args) -> int:
+    """Would these tests notice if something broke? Break things and see.
+
+    Takes files, folders and suites, like ``ci``. Exit code 1 when any test
+    missed a break, 2 when a test could not even be prepared."""
+    from qa_copilot import ci
+
+    copilot = _copilot(args)
+    try:
+        items = ci.collect(
+            copilot, suites=args.suite or [], paths=args.tests or [], environment=args.environment
+        )
+    except ci.CIError as exc:
+        print(f"qa-copilot strength: {exc}", file=sys.stderr)
+        return 2
+    results: list[dict] = []
+    texts: list[str] = []
+    unprepared = False
+    for item in items:
+        if item.plan is None:
+            unprepared = True
+            texts.append(f"{item.name}\n  not measured: {item.problem}\n")
+            continue
+        result = asyncio.run(
+            copilot.check_strength(
+                plan=item.plan, max_changes=args.max,
+                break_app=not args.test_only, max_app_breaks=args.max_app,
+            )
+        )
+        results.extend(result.get("tests") or [])
+        texts.append(result.get("text", ""))
+    if args.json:
+        _print({"tests": results})
+    else:
+        print("\n".join(t.rstrip() + "\n" for t in texts if t).rstrip())
+    missed = any(c["result"] == "missed" for t in results for c in t["changes"])
+    # A test that fails or is not valid could not be measured at all: that is
+    # not a pass. One that needs approval is skipped on purpose.
+    unprepared = unprepared or any(
+        t.get("not_measured_because") in ("failing", "invalid") for t in results
+    )
+    return 1 if missed else (2 if unprepared else 0)
+
+
 def cmd_schema(args) -> int:
     _print(json_schema())
     return 0
@@ -749,12 +844,56 @@ def cmd_doctor(args) -> int:
     return 0
 
 
+def _version() -> str:
+    """The version actually running: a checkout's pyproject.toml, a bundle's
+    VERSION file, else the installed metadata (stale for an editable install)."""
+    import re
+
+    here = Path(__file__).resolve()
+    pyproject = here.parents[1] / "pyproject.toml"
+    if pyproject.is_file():
+        found = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"))
+        if found:
+            return found.group(1)
+    for candidate in (here.parents[1] / "VERSION", here.parents[2] / "VERSION"):
+        if candidate.is_file():
+            return candidate.read_text(encoding="utf-8").strip()
+    try:
+        from importlib.metadata import version
+
+        return version("qa-copilot")
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
+def cmd_start(args) -> int:
+    """Where things stand and what to type next: what a bare qa-copilot shows."""
+    from qa_copilot.guide import render_for_terminal, state_of
+
+    try:
+        state = state_of(_copilot(args)) if Path(args.config).is_dir() else None
+    except Exception:  # noqa: BLE001 - a half-made setup still gets told where to go
+        state = None
+    print(render_for_terminal(state))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="qa-copilot", description="Secret-blind QA automation")
+    p = argparse.ArgumentParser(
+        prog="qa-copilot",
+        description="Secret-blind QA automation",
+        epilog="New here? Run qa-copilot on its own, or qa-copilot setup.",
+    )
+    if sys.version_info >= (3, 14):  # "did you mean run?" for a mistyped command
+        p.suggest_on_error = True
     p.add_argument("--config", default="config", help="config directory")
     p.add_argument("--state", default=".qa-copilot", help="state directory")
-    sub = p.add_subparsers(dest="command", required=True)
+    p.add_argument("--version", action="version", version=f"qa-copilot {_version()}")
+    sub = p.add_subparsers(dest="command", metavar="COMMAND")
 
+    sub.add_parser(
+        "start", aliases=["guide"], help="where things stand and what to type next"
+    ).set_defaults(func=cmd_start)
     sub.add_parser("doctor", help="check the setup").set_defaults(func=cmd_doctor)
     sub.add_parser("environments", help="list environments").set_defaults(func=cmd_environments)
     sub.add_parser("schema", help="print the Test DSL JSON Schema").set_defaults(func=cmd_schema)
@@ -762,6 +901,62 @@ def build_parser() -> argparse.ArgumentParser:
     ident = sub.add_parser("identities", help="list identities")
     ident.add_argument("--environment")
     ident.set_defaults(func=cmd_identities)
+
+    strength_p = sub.add_parser(
+        "strength",
+        aliases=["mutate"],
+        help="would a test notice if something broke? breaks the test and the app's "
+        "data requests, and lists what it missed",
+    )
+    strength_p.add_argument("tests", nargs="*", help="test files or folders (English or plans)")
+    strength_p.add_argument("--suite", action="append", help="a suite from config/suites.yaml")
+    strength_p.add_argument("--environment", help="default environment for English tests")
+    strength_p.add_argument("--max", type=int, default=10, help="changes to the test, per test")
+    strength_p.add_argument(
+        "--max-app", type=int, default=6, help="breaks in the app's data requests, per test"
+    )
+    strength_p.add_argument(
+        "--test-only", action="store_true", help="only change the test; leave the app alone"
+    )
+    strength_p.add_argument("--json", action="store_true")
+    strength_p.set_defaults(func=cmd_strength)
+
+    def selection(parser) -> None:
+        parser.add_argument("tests", nargs="*", help="test files or folders (English or plans)")
+        parser.add_argument("--suite", action="append", help="a suite from config/suites.yaml")
+        parser.add_argument("--environment", help="default environment for English tests")
+
+    ci_p = sub.add_parser(
+        "ci", help="run tests in a pipeline: exit code, JUnit XML and one HTML report"
+    )
+    selection(ci_p)
+    ci_p.add_argument("--junit", help="write JUnit XML here")
+    ci_p.add_argument("--report-dir", help="copy the HTML report here, to keep as an artifact")
+    ci_p.add_argument("--retries", type=int, default=0, help="rerun a failed test this often")
+    ci_p.add_argument("--fail-on-flaky", action="store_true", help="a flaky test fails the job")
+    ci_p.add_argument(
+        "--base-url", action="append", metavar="ENV=URL",
+        help="point an environment at a preview deploy; host must be in policy.allowed_hosts",
+    )
+    ci_p.add_argument("--title", help="title of the HTML report")
+    ci_p.add_argument("--headed", action="store_true", help=argparse.SUPPRESS)
+    ci_p.set_defaults(func=cmd_ci)
+
+    cis = sub.add_parser("ci-secrets", help="the secret variable names a pipeline must provide")
+    selection(cis)
+    cis.add_argument("--json", action="store_true")
+    cis.set_defaults(func=cmd_ci_secrets)
+
+    roles = sub.add_parser(
+        "roles",
+        help="list roles, or add one with no password for each tester to fill in",
+    )
+    roles.add_argument("action", nargs="?", choices=["list", "add"], default="list")
+    roles.add_argument("name", nargs="?", help="the role, e.g. reviewer")
+    roles.add_argument("--environment", help="which app the role is for")
+    roles.add_argument("--can", help="what it may do, comma separated, e.g. browse,review_tasks")
+    roles.add_argument("--description")
+    roles.set_defaults(func=cmd_roles)
 
     val = sub.add_parser("validate", help="validate a plan and show the policy decision")
     val.add_argument("plan")
@@ -890,6 +1085,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if not getattr(args, "func", None):
+        return cmd_start(args)
     return args.func(args)
 
 

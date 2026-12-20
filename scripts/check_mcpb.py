@@ -13,6 +13,12 @@ import sys
 import zipfile
 from pathlib import Path
 
+# A Windows pipe defaults to the ANSI code page, which cannot print this
+# script's arrows and dashes. Say it in UTF-8 instead of crashing.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 ROOT = Path(__file__).resolve().parent.parent
 
 REQUIRED = {

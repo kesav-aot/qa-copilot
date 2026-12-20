@@ -1,0 +1,199 @@
+# Run QA Copilot tests in a GitHub Actions job.
+#
+#   - uses: kesav-aot/qa-copilot@v0
+#     with:
+#       suite: smoke
+#       environment: staging
+#     env:
+#       QA_SECRET__STAGING__ADMIN__USERNAME: ${{ secrets.QA_ADMIN_USERNAME }}
+#       QA_SECRET__STAGING__ADMIN__PASSWORD: ${{ secrets.QA_ADMIN_PASSWORD }}
+#
+# `qa-copilot ci-secrets --suite smoke` lists exactly which QA_SECRET__ names a
+# suite needs. The values come from the repository's secrets; they are never
+# written to the log, the JUnit file or the report.
+#
+# Tests that change data still need a person's approval first. Without it they
+# are reported as needing approval and the job fails - a pipeline cannot
+# approve anything.
+name: QA Copilot
+description: Run plain-English browser tests; secrets stay in the pipeline's secret store.
+author: QA Copilot
+branding:
+  icon: check-circle
+  color: blue
+
+inputs:
+  tests:
+    description: Test files or folders, space separated (English tests or plans).
+    required: false
+    default: ""
+  suite:
+    description: Suite names from config/suites.yaml, space separated.
+    required: false
+    default: ""
+  environment:
+    description: Default environment for English tests that do not name one.
+    required: false
+    default: ""
+  base-url:
+    description: >-
+      ENV=URL overrides for preview deploys, space separated. Each host must
+      match policy.allowed_hosts in config/settings.yaml.
+    required: false
+    default: ""
+  retries:
+    description: Rerun a failed test this many times. A pass on retry is reported as flaky.
+    required: false
+    default: "0"
+  fail-on-flaky:
+    description: Fail the job when a test only passed on retry.
+    required: false
+    default: "false"
+  strength:
+    description: >-
+      After the tests pass, check whether they would notice a bug - by changing
+      each test and by breaking the app's data requests from the browser.
+      "off" (default), "report" (list what was missed) or "enforce" (also fail
+      the job when anything was missed). Each check is several browser runs.
+    required: false
+    default: "off"
+  config:
+    description: The config directory.
+    required: false
+    default: config
+  working-directory:
+    description: Where the tests and config live.
+    required: false
+    default: .
+  python-version:
+    required: false
+    default: "3.12"
+  artifact-name:
+    description: Name of the uploaded report artifact. Empty to skip the upload.
+    required: false
+    default: qa-copilot-report
+
+outputs:
+  exit-code:
+    description: 0 passed, 1 a test failed, 2 a test could not run (approval, invalid, setup).
+    value: ${{ steps.run.outputs.exit-code }}
+  junit:
+    description: Path of the JUnit XML file.
+    value: ${{ steps.run.outputs.junit }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install QA Copilot
+      shell: bash
+      run: python -m pip install --quiet "${{ github.action_path }}"
+
+    # The browser to download is decided by the Playwright version, so that is
+    # the cache key. (hashFiles cannot reach the action's own files.)
+    - name: Which browser this needs
+      id: playwright
+      shell: bash
+      run: echo "version=$(python -c 'from importlib.metadata import version; print(version("playwright"))')" >> "$GITHUB_OUTPUT"
+
+    - name: Cache the test browser
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cache/ms-playwright
+          ~/Library/Caches/ms-playwright
+          ~\AppData\Local\ms-playwright
+        key: qa-copilot-playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+
+    - name: Install the test browser
+      shell: bash
+      run: |
+        if [ "$RUNNER_OS" = "Linux" ]; then
+          python -m playwright install --with-deps chromium
+        else
+          python -m playwright install chromium
+        fi
+
+    - name: Run the tests
+      id: run
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        INPUT_TESTS: ${{ inputs.tests }}
+        INPUT_SUITE: ${{ inputs.suite }}
+        INPUT_ENVIRONMENT: ${{ inputs.environment }}
+        INPUT_BASE_URL: ${{ inputs.base-url }}
+        INPUT_RETRIES: ${{ inputs.retries }}
+        INPUT_FAIL_ON_FLAKY: ${{ inputs.fail-on-flaky }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        OUT: ${{ runner.temp }}/qa-copilot
+      run: |
+        # Inputs arrive as environment variables, never pasted into the
+        # script, so a value cannot become a shell command.
+        args=(--config "$INPUT_CONFIG" ci --junit "$OUT/junit.xml" --report-dir "$OUT"
+              --retries "$INPUT_RETRIES" --title "${GITHUB_WORKFLOW} #${GITHUB_RUN_NUMBER}")
+        for s in $INPUT_SUITE; do args+=(--suite "$s"); done
+        for u in $INPUT_BASE_URL; do args+=(--base-url "$u"); done
+        [ -n "$INPUT_ENVIRONMENT" ] && args+=(--environment "$INPUT_ENVIRONMENT")
+        [ "$INPUT_FAIL_ON_FLAKY" = "true" ] && args+=(--fail-on-flaky)
+        for t in $INPUT_TESTS; do args+=("$t"); done
+        set +e
+        qa-copilot "${args[@]}"
+        code=$?
+        set -e
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        echo "junit=$OUT/junit.xml" >> "$GITHUB_OUTPUT"
+        echo "$code" > "$OUT/.exit-code" 2>/dev/null || true
+
+    - name: Check the tests would notice a bug
+      id: strength
+      if: inputs.strength != 'off' && steps.run.outputs.exit-code == '0'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        INPUT_TESTS: ${{ inputs.tests }}
+        INPUT_SUITE: ${{ inputs.suite }}
+        INPUT_ENVIRONMENT: ${{ inputs.environment }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        OUT: ${{ runner.temp }}/qa-copilot
+      run: |
+        args=(--config "$INPUT_CONFIG" strength)
+        for s in $INPUT_SUITE; do args+=(--suite "$s"); done
+        [ -n "$INPUT_ENVIRONMENT" ] && args+=(--environment "$INPUT_ENVIRONMENT")
+        for t in $INPUT_TESTS; do args+=("$t"); done
+        set +e
+        qa-copilot "${args[@]}" | tee "$OUT/strength.txt"
+        code=${PIPESTATUS[0]}
+        set -e
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        if [ -n "$GITHUB_STEP_SUMMARY" ]; then
+          { echo "### Would these tests notice a bug?"; echo '```'; cat "$OUT/strength.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Keep the report
+      if: always() && inputs.artifact-name != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ runner.temp }}/qa-copilot
+        if-no-files-found: ignore
+
+    - name: Pass or fail the job
+      shell: bash
+      env:
+        CODE: ${{ steps.run.outputs.exit-code }}
+        STRENGTH: ${{ inputs.strength }}
+        STRENGTH_CODE: ${{ steps.strength.outputs.exit-code }}
+      run: |
+        case "$CODE" in
+          0) echo "All tests passed." ;;
+          1) echo "::error::A test failed. The report with screenshots is in the job's artifacts."; exit 1 ;;
+          *) echo "::error::A test could not run - it needs approval, is not a valid test, or the setup is broken."; exit 2 ;;
+        esac
+        if [ "$STRENGTH" = "enforce" ] && [ -n "$STRENGTH_CODE" ] && [ "$STRENGTH_CODE" != "0" ]; then
+          echo "::error::A test passed but would not notice a bug. The job summary lists what it missed."
+          exit 1
+        fi

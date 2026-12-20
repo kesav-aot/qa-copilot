@@ -36,3 +36,31 @@ qa_copilot = ["builtin_skills/*/*.md"]
 asyncio_mode = "auto"
 testpaths = ["tests"]
 python_classes = ["*Tests"]  # keep pytest away from dsl.TestPlan
+
+# Mutation testing (`mutmut run`): does the test suite notice when the code
+# that keeps secrets safe is broken? Scoped to the security modules and their
+# fast unit tests - a mutant there that no test kills is a way to leak a secret
+# or skip an approval that nothing would catch. scripts/mutation_gate.py
+# compares the result with the baseline in mutation-baseline.json.
+[tool.mutmut]
+# The whole package is copied so imports resolve; only the security modules
+# are mutated - everything else is listed in do_not_mutate.
+paths_to_mutate = ["qa_copilot/"]
+do_not_mutate = [
+    "*/__init__.py",
+    "qa_copilot/ci.py", "qa_copilot/cli.py", "qa_copilot/config.py",
+    "qa_copilot/engine.py", "qa_copilot/htmlreport.py", "qa_copilot/library.py",
+    "qa_copilot/mcp_server.py", "qa_copilot/report.py", "qa_copilot/skills.py",
+    "qa_copilot/strength.py",
+    "qa_copilot/audit/*", "qa_copilot/builtin_skills/*", "qa_copilot/dsl/*",
+    "qa_copilot/executor/*", "qa_copilot/ingest/*", "qa_copilot/plain/*",
+    "qa_copilot/setup/*", "qa_copilot/secrets/file_provider.py",
+]
+tests_dir = [
+    "tests/test_sanitizer.py",
+    "tests/test_policy.py",
+    "tests/test_identity.py",
+    "tests/test_secret_value.py",
+    "tests/test_secret_boundary.py",
+]
+also_copy = ["config/", "examples/", "demo_app/", "tests/"]

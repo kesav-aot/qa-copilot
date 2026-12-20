@@ -1,0 +1,11 @@
+# Changes here need a maintainer's review: they decide what may reach the
+# model, what needs approval, and what gets published.
+/qa_copilot/sanitize/   @kesav-aot
+/qa_copilot/policy/     @kesav-aot
+/qa_copilot/secrets/    @kesav-aot
+/qa_copilot/identity/   @kesav-aot
+/qa_copilot/executor/   @kesav-aot
+/qa_copilot/mcp_server.py @kesav-aot
+/mutation-baseline.json @kesav-aot
+/.github/               @kesav-aot
+/action.yml             @kesav-aot

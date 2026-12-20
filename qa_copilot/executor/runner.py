@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import re
+import threading
 import time
 import traceback
-import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -30,21 +30,39 @@ def safe_dirname(name: str) -> str:
     return (cleaned or "plan")[:60]
 
 
+_last_run_id = ""
+_run_id_lock = threading.Lock()
+
+
 def new_run_id() -> str:
-    """Sortable, and safe to use as a folder name."""
-    return f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
+    """Sortable, and safe to use as a folder name.
+
+    The suffix used to be random, so two runs started in the same second
+    sorted in a coin-flip order and "most recent first" was wrong half the
+    time. It is now the microsecond in hex - same shape, so reports already
+    on disk still list - and never repeats or goes backwards in one process.
+    """
+    global _last_run_id
+    with _run_id_lock:
+        now = datetime.now()
+        candidate = f"{now:%Y%m%d-%H%M%S}-{now.microsecond:06x}"
+        if candidate <= _last_run_id:
+            stem, suffix = _last_run_id.rsplit("-", 1)
+            candidate = f"{stem}-{int(suffix, 16) + 1:06x}"
+        _last_run_id = candidate
+        return candidate
 
 
 # Steps worth a picture when only the important moments are kept.
-_KEY_ACTIONS = {"authenticate", "navigate", "drag", "assert", "switch_window"}
+_KEY_ACTIONS = {"authenticate", "switch_actor", "navigate", "drag", "assert", "switch_window"}
 # Steps that never get an automatic picture: one already is a picture, one does
 # not touch the page, and one changes nothing to look at.
-_NO_AUTO_SHOT = {"screenshot", "api_request", "pause"}
+_NO_AUTO_SHOT = {"screenshot", "api_request", "pause", "use_environment", "remember"}
 
 
 _UI_ACTIONS = {
     "authenticate", "navigate", "click", "double_click", "drag", "fill", "fill_secret",
-    "select", "wait_for", "switch_window", "screenshot",
+    "select", "wait_for", "switch_window", "switch_actor", "screenshot", "remember",
 }
 
 
@@ -93,6 +111,12 @@ class PlanRunner:
         status = "passed"
         failure: dict[str, Any] | None = None
         self._last_api_status: int | None = None
+        # Which application relative steps run against; a plan may move
+        # between applications with use_environment.
+        self._env_name = plan.environment
+        self._apps_used = {plan.environment}
+        # Values read off the page by 'remember', used later as {name}.
+        self._values: dict[str, str] = {}
         started = time.perf_counter()
 
         self.audit.write(
@@ -143,6 +167,7 @@ class PlanRunner:
                 t0 = time.perf_counter()
                 entry: dict[str, Any] = {"index": index, "action": step.action, "status": "passed"}
                 try:
+                    step = self._with_values(step)
                     detail, api_status = await self._run_step(
                         step, session, plan, artifacts, artifact_dir
                     )
@@ -174,6 +199,9 @@ class PlanRunner:
                         trace=traceback.format_exc(limit=3),
                     )
                     status = "error"
+                if session is not None and session.authenticated_as:
+                    entry["actor"] = session.authenticated_as
+                entry["app"] = self._env_name
                 entry["duration_ms"] = round((time.perf_counter() - t0) * 1000)
                 if (
                     entry["status"] == "passed"
@@ -235,6 +263,55 @@ class PlanRunner:
         self.audit.write("plan.finish", plan=plan.name, status=status, steps_run=len(results))
         return sanitizer.scrub(report)
 
+    def _with_values(self, step: Any) -> Any:
+        """Put remembered values in place of {name}, just before the step runs.
+
+        Done at run time, not compile time: the value does not exist until an
+        earlier step has read it off the page. A {name} nothing remembered is
+        left as written, so literal braces in a test still work.
+        """
+        if not self._values:
+            return step
+        data = step.model_dump(mode="json", exclude_none=True)
+
+        def fill(value: Any) -> Any:
+            if isinstance(value, str):
+                return re.sub(
+                    r"\{([A-Za-z][A-Za-z0-9_]*)\}",
+                    lambda m: self._values.get(m.group(1), m.group(0)),
+                    value,
+                )
+            if isinstance(value, dict):
+                return {k: fill(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [fill(v) for v in value]
+            return value
+
+        filled = fill(data)
+        return step if filled == data else type(step).model_validate(filled)
+
+    def _signed_in_actor(self, step: Any, session: BrowserSession | None) -> str:
+        """The person a switch_actor step names, who must have signed in already."""
+        signed_in = session.actors() if session is not None else []
+        if step.identity:
+            if step.identity in signed_in:
+                return step.identity
+            wanted = step.identity
+        else:
+            holders = [
+                alias
+                for alias in signed_in
+                if step.capability in self.config.identity(alias).capabilities
+            ]
+            if holders:
+                return holders[0]
+            wanted = f"someone who can {step.capability.replace('_', ' ')}"
+        who = ", ".join(signed_in) or "nobody yet"
+        raise ExecutionError(
+            f"cannot switch to {wanted}: they have not signed in in this test. "
+            f"Signed in so far: {who}. Write 'Log in as ...' for them first."
+        )
+
     async def _run_step(
         self,
         step: Any,
@@ -248,20 +325,34 @@ class PlanRunner:
         if action in _UI_ACTIONS and session is None:
             raise ExecutionError(f"step {action!r} requires a browser session")
 
+        if action == "switch_actor":
+            alias = self._signed_in_actor(step, session)
+            await session.become(alias)  # type: ignore[union-attr]
+            self.audit.write("actor.switch", identity=alias)
+            return f"now acting as {alias}, who is still signed in", None
+
         if action == "authenticate":
             identity = self.broker.resolve(
-                identity=step.identity, capability=step.capability, environment=plan.environment
+                identity=step.identity, capability=step.capability, environment=self._env_name
             )
-            env = self.config.environment(plan.environment)
+            # Someone else already signed in gets their own browser context;
+            # someone signed in earlier is switched back to, not signed in twice.
+            state = await session.become(identity.alias)  # type: ignore[union-attr]
+            if state == "switched":
+                self.audit.write("actor.switch", identity=identity.alias)
+                return f"back to {identity.alias}, who is still signed in", None
+            env = self.config.environment(self._env_name)
             if env.login is None:
                 raise ExecutionError(
-                    f"environment {plan.environment!r} has no login recipe configured"
+                    f"environment {self._env_name!r} has no login recipe configured"
                 )
             creds = self.broker.credentials(identity)
             self.audit.write(
-                "auth.attempt", identity=identity.alias, environment=plan.environment
+                "auth.attempt", identity=identity.alias, environment=self._env_name
             )
-            result = await session.login(env.login, creds)  # type: ignore[union-attr]
+            result = await session.login(  # type: ignore[union-attr]
+                env.login, creds, landing=identity.landing_paths.get(self._env_name)
+            )
             self.audit.write(
                 "auth.result", identity=identity.alias, authenticated=result["authenticated"]
             )
@@ -315,10 +406,32 @@ class PlanRunner:
             return f"selected {step.option!r}", None
 
         if action == "wait_for":
-            await session.wait_for(  # type: ignore[union-attr]
-                step.target, step.url_contains, step.timeout_ms
+            t0 = time.monotonic()
+            reloads = await session.wait_for(  # type: ignore[union-attr]
+                step.target, step.url_contains, step.timeout_ms, step.reload_every_s
             )
+            if step.reload_every_s:
+                # How long it took is the useful number: it is how slow the
+                # integration between the two applications is today.
+                took = round(time.monotonic() - t0)
+                return f"appeared after {took}s and {reloads} refresh(es)", None
             return "wait satisfied", None
+
+        if action == "use_environment":
+            env = self.config.environment(step.environment)
+            if session is not None:
+                session.use_environment(env)
+            self._env_name = step.environment
+            self._apps_used.add(step.environment)
+            self.audit.write("environment.use", environment=step.environment)
+            return f"now working in {step.environment} ({env.base_url})", None
+
+        if action == "remember":
+            if session is None:
+                raise ExecutionError("remember needs a browser session")
+            value = await session.read_value(step.source, step.target)
+            self._values[step.name] = value
+            return f"remembered {step.name} = {value!r}", None
 
         if action == "switch_window":
             if step.to == "previous":
@@ -348,10 +461,10 @@ class PlanRunner:
             identity_alias = step.identity
             if step.capability and not identity_alias:
                 identity_alias = self.broker.resolve(
-                    identity=None, capability=step.capability, environment=plan.environment
+                    identity=None, capability=step.capability, environment=self._env_name
                 ).alias
             resp = await self.api.request(
-                environment=plan.environment,
+                environment=self._env_name,
                 method=step.method,
                 path=step.path,
                 identity=identity_alias,

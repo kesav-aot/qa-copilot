@@ -103,12 +103,7 @@ class QACopilot:
             )
 
         decision = self.policy.evaluate(parsed)
-        if parsed.environment not in self.config.environments:
-            decision.allowed = False
-            decision.violations.append(
-                f"unknown environment {parsed.environment!r}; configured: "
-                + (", ".join(sorted(self.config.environments)) or "<none>")
-            )
+        self._check_environments_exist(parsed, decision)
         missing = self._missing_identities(parsed)
         self.audit.write(
             "plan.validate",
@@ -127,15 +122,26 @@ class QACopilot:
             }
         )
 
+    def _check_environments_exist(self, plan: TestPlan, decision) -> None:
+        for name in plan.environments():
+            if name not in self.config.environments:
+                decision.allowed = False
+                decision.violations.append(
+                    f"unknown environment {name!r}; configured: "
+                    + (", ".join(sorted(self.config.environments)) or "<none>")
+                )
+
     def _missing_identities(self, plan: TestPlan) -> list[str]:
         missing: list[str] = []
-        for step in plan.steps:
+        for environment, step in plan.steps_with_environment():
             alias = getattr(step, "identity", None)
             capability = getattr(step, "capability", None)
+            if step.action == "switch_actor":
+                continue  # names someone already signed in; checked when it runs
             try:
                 if alias or capability:
                     self.broker.resolve(
-                        identity=alias, capability=capability, environment=plan.environment
+                        identity=alias, capability=capability, environment=environment
                     )
             except Exception as exc:  # noqa: BLE001 - surfaced to the caller
                 missing.append(str(exc))
@@ -221,12 +227,7 @@ class QACopilot:
             )
 
         decision = self.policy.evaluate(parsed)
-        if parsed.environment not in self.config.environments:
-            decision.allowed = False
-            decision.violations.append(
-                f"unknown environment {parsed.environment!r}; configured: "
-                + (", ".join(sorted(self.config.environments)) or "<none>")
-            )
+        self._check_environments_exist(parsed, decision)
         if not decision.can_execute:
             self.audit.write(
                 "plan.blocked",
@@ -533,6 +534,49 @@ class QACopilot:
             run_id=results[0]["report"].get("run_id") if len(results) == 1 else None,
         )
         return out
+
+    # --- test strength ----------------------------------------------------
+    async def check_strength(
+        self,
+        text: str | None = None,
+        *,
+        plan: dict[str, Any] | None = None,
+        environment: str | None = None,
+        max_changes: int = 10,
+        headless: bool = True,
+        break_app: bool = True,
+        max_app_breaks: int = 6,
+    ) -> dict[str, Any]:
+        """Break each test, and the application it tests, in small ways that
+        should make it fail, and report what it did not notice.
+
+        Runs the test once as written, then once per break. Test changes never
+        add an action. Application breaks answer one data request in the
+        browser, so the broken request never reaches the server."""
+        from qa_copilot import strength
+
+        limit = min(max(int(max_changes), 1), 25)
+        if plan is not None:
+            plans = [plan]
+        else:
+            compiled = self.compile_plain(text or "", environment)
+            if not compiled["understood"]:
+                return sanitizer.scrub({"understood": False, "compiled": compiled})
+            plans = [t["plan"] for t in compiled["tests"]]
+        measured = [
+            await strength.measure(
+                self, p, limit=limit, headless=headless, break_app=break_app,
+                app_limit=min(max(int(max_app_breaks), 0), 25),
+            )
+            for p in plans
+        ]
+        return sanitizer.scrub(
+            {
+                "understood": True,
+                "tests": [m.to_dict() for m in measured],
+                "text": strength.render(measured),
+            }
+        )
 
     # --- reports -----------------------------------------------------------
     def list_reports(self, limit: int = 20) -> dict[str, Any]:

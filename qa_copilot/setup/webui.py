@@ -32,13 +32,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-CAPABILITIES = [
-    ("browse", "look at pages any signed-in user can see"),
-    ("manage_users", "add, edit or disable other people's accounts"),
-    ("manage_settings", "change application or account settings"),
-    ("create_order", "place an order, or submit the main thing this app does"),
-]
-
 # Long enough that someone can go and find the test account's password, short
 # enough that a forgotten tab is not left listening all day.
 IDLE_TIMEOUT_SECONDS = 30 * 60
@@ -84,6 +77,8 @@ class SetupSession:
             "environment": s.get("environment"),
             "alias": s.get("alias"),
             "url": s.get("url"),
+            # Rebuilt field by field: an entry can only ever carry these keys.
+            "accounts": [_safe_account(a) for a in s.get("accounts") or []],
         }
 
     @property
@@ -185,7 +180,22 @@ class SetupSession:
                     "kind": "password",  # an unknown extra credential is a secret
                 }
             )
-        return {"ok": True, "fields": fields, "found": found.username.describe()}
+        # Same identity provider as an app already set up? Then its accounts
+        # can be reused and nothing needs typing at all. Names only.
+        from urllib.parse import urlparse as _urlparse
+
+        from qa_copilot.setup.accounts import apps_signing_in_at, looks_like_formsflow
+
+        host = _urlparse(found.form_url).netloc
+        return {
+            "ok": True,
+            "fields": fields,
+            "found": found.username.describe(),
+            "sign_in_host": host,
+            "same_sign_in": apps_signing_in_at(self.config_dir, host),
+            # Which role presets to offer first.
+            "formsflow": looks_like_formsflow(f"{login_path} {found.form_url}", app_url),
+        }
 
     def _add_public_environment(self, app_url: str, environment: str) -> dict[str, Any]:
         """Write an environment with no sign-in recipe and no account.
@@ -252,6 +262,9 @@ class SetupSession:
         # to give, so there is no way through the form at all.
         if form.get("no_login"):
             return self._add_public_environment(app_url, environment)
+
+        if form.get("accounts"):
+            return self._provision_many(form, app_url, environment)
 
         username = (form.get("username") or "").strip()
         password = form.get("password") or ""
@@ -324,6 +337,147 @@ class SetupSession:
             "url": app_url,
             "detail": detail,
         }
+
+
+    def _provision_many(self, form: dict[str, str], app_url: str, environment: str) -> dict[str, Any]:
+        """A new app with several accounts, each checked on its own.
+
+        The first account that signs in creates the app (that is the wizard,
+        which also learns what a wrong password looks like); the rest are
+        added to it. One wrong password costs that account, not the others.
+        """
+        from qa_copilot.setup.accounts import add_account
+
+        try:
+            cards = _account_cards(form.get("accounts") or "")
+        except ValueError as exc:
+            return {"state": "failed", "detail": str(exc)}
+
+        results: list[dict[str, Any]] = []
+        created = False
+        for card in cards:
+            if not created:
+                single = {
+                    "app_url": app_url,
+                    "environment": environment,
+                    "login_path": form.get("login_path") or "/login",
+                    "account": card.account,
+                    "capabilities": ", ".join(card.capabilities),
+                    "username": card.values.get("username", ""),
+                    "password": card.values.get("password", ""),
+                    **{
+                        f"extra_{k}": v
+                        for k, v in card.values.items()
+                        if k not in ("username", "password")
+                    },
+                }
+                outcome = self.provision(single)
+                single.clear()
+                created = outcome["state"] == "done"
+                results.append(
+                    {
+                        "account": card.account,
+                        "alias": outcome.get("alias") if created else None,
+                        "state": outcome["state"],
+                        "detail": "Signed in and saved." if created else outcome.get("detail", ""),
+                    }
+                )
+            else:
+                results.append(
+                    add_account(self.config_dir, self.secrets_file, environment, card)
+                )
+            card.values.clear()
+        return _summary(environment, results, url=app_url)
+
+    def link(self, form: dict[str, str]) -> dict[str, Any]:
+        """A connected app that uses the same sign-in as one already set up."""
+        from qa_copilot.setup.accounts import link_app
+
+        result = link_app(
+            self.config_dir,
+            app_url=(form.get("app_url") or "").strip(),
+            environment=(form.get("environment") or "").strip() or "app",
+            login_path=(form.get("login_path") or "/").strip() or "/",
+            same_as=(form.get("same_as") or "").strip(),
+        )
+        # Fixed fields only, whatever link_app returned.
+        return {
+            "state": result.get("state"),
+            "environment": result.get("environment"),
+            "alias": result.get("alias"),
+            "url": result.get("url"),
+            "detail": result.get("detail"),
+            "accounts": [_safe_account(a) for a in result.get("accounts") or []],
+        }
+
+    def add_to_existing(self, form: dict[str, str]) -> dict[str, Any]:
+        """More accounts for an app that is already set up: no form to find."""
+        from qa_copilot.setup.accounts import add_accounts
+
+        environment = (form.get("environment") or "").strip()
+        try:
+            cards = _account_cards(form.get("accounts") or "")
+        except ValueError as exc:
+            return {"state": "failed", "detail": str(exc)}
+        results = add_accounts(self.config_dir, self.secrets_file, environment, cards)
+        for card in cards:
+            card.values.clear()
+        return _summary(environment, results)
+
+
+def _account_cards(raw: str) -> list:
+    """Parse the page's account cards. Raises ValueError with a plain message."""
+    from qa_copilot.setup.accounts import AccountRequest, capabilities_from
+
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise ValueError("The account details could not be read. Reload the page.") from None
+    if not isinstance(data, list) or not data:
+        raise ValueError("Add at least one account.")
+    if len(data) > 25:
+        raise ValueError("At most 25 accounts at a time.")
+    cards = []
+    for item in data:
+        if not isinstance(item, dict):
+            raise ValueError("The account details could not be read. Reload the page.")
+        values = item.get("values") or {}
+        cards.append(
+            AccountRequest(
+                account=str(item.get("account") or "user"),
+                capabilities=capabilities_from(str(item.get("capabilities") or "")),
+                values={str(k): str(v) for k, v in values.items() if isinstance(v, str)},
+            )
+        )
+    return cards
+
+
+def _safe_account(entry: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "account": entry.get("account"),
+        "alias": entry.get("alias"),
+        "state": entry.get("state"),
+        "detail": entry.get("detail"),
+    }
+
+
+def _summary(environment: str, results: list[dict[str, Any]], url: str | None = None) -> dict[str, Any]:
+    done = [r for r in results if r.get("state") == "done"]
+    if not done:
+        state, detail = "failed", "No account could sign in, so nothing was saved."
+    elif len(done) < len(results):
+        state = "done"
+        detail = f"Saved {len(done)} of {len(results)} accounts. The others are explained below."
+    else:
+        state, detail = "done", f"Saved {len(done)} account{'s' if len(done) != 1 else ''}."
+    return {
+        "state": state,
+        "environment": environment,
+        "alias": done[0]["alias"] if done else None,
+        "url": url,
+        "detail": detail,
+        "accounts": [_safe_account(r) for r in results],
+    }
 
 
 def pending_identities(config_dir: Path) -> list[dict[str, Any]]:
@@ -520,7 +674,7 @@ def _handler(session: SetupSession):
 
         def _post(self) -> None:
             parsed = urlparse(self.path)
-            if parsed.path not in ("/submit", "/fill", "/inspect"):
+            if parsed.path not in ("/submit", "/fill", "/inspect", "/add", "/link"):
                 self._send(404, b"No.", "text/plain")
                 return
             length = int(self.headers.get("Content-Length") or 0)
@@ -537,6 +691,10 @@ def _handler(session: SetupSession):
             session.set_status(state="running", detail="Signing in to check the details…")
             if parsed.path == "/fill":
                 result = session.fill_existing(form)
+            elif parsed.path == "/add":
+                result = session.add_to_existing(form)
+            elif parsed.path == "/link":
+                result = session.link(form)
             else:
                 result = session.provision(form)
             session.set_status(**result)
@@ -558,16 +716,118 @@ def start(
 
 
 def page(session: SetupSession) -> str:
-    checkboxes = "\n".join(
-        f'<label class="cap"><input type="checkbox" name="cap" value="{name}"'
-        f'{" checked" if name == "browse" else ""}> <b>{name}</b>'
-        f"<span>{html.escape(meaning)}</span></label>"
-        for name, meaning in CAPABILITIES
-    )
+    from qa_copilot.setup.accounts import FORMSFLOW_PRESETS, ROLE_PRESETS, environments_with_sign_in
+
+    apps = environments_with_sign_in(session.config_dir)
+    pending = pending_identities(session.config_dir)
+    presets = {"Common roles": ROLE_PRESETS, "formsflow": FORMSFLOW_PRESETS}
+    tabs = [("new", "Connect an app", 0)]
+    if apps:
+        tabs.append(("more", "Add accounts", 0))
+    if pending:
+        tabs.append(("wait", "Waiting for passwords", len(pending)))
     return (
         _PAGE.replace("{{TOKEN}}", html.escape(session.token))
-        .replace("{{CAPABILITIES}}", checkboxes)
-        .replace("{{PENDING}}", _pending_html(session.config_dir))
+        .replace("{{TABS}}", _tabs_html(tabs))
+        .replace("{{INVENTORY}}", _inventory_html(apps, pending))
+        .replace("{{PENDING}}", _pending_html(pending))
+        .replace("{{EXISTING}}", _existing_html(apps))
+        .replace("{{PRESETS_JSON}}", _script_json(presets))
+        .replace("{{APPS_JSON}}", _script_json(apps))
+    )
+
+
+def _script_json(value: Any) -> str:
+    """JSON that is safe inside a <script> element: no way to close it early."""
+    return json.dumps(value).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+
+
+def _tabs_html(tabs: list[tuple[str, str, int]]) -> str:
+    """One task at a time. With nothing set up yet there is only one task, and
+    no tabs at all."""
+    if len(tabs) < 2:
+        return ""
+    buttons = "".join(
+        f'<button type="button" role="tab" class="tab" data-tab="{key}" id="tab-{key}"'
+        f' aria-controls="panel-{key}" aria-selected="{"true" if i == 0 else "false"}">'
+        f"{html.escape(label)}"
+        + (f'<span class="count">{count}</span>' if count else "")
+        + "</button>"
+        for i, (key, label, count) in enumerate(tabs)
+    )
+    return f'<nav class="tabs" role="tablist" aria-label="What to do">{buttons}</nav>'
+
+
+def _host(url: str) -> str:
+    parsed = urlparse(url or "")
+    return parsed.netloc or url or ""
+
+
+def _inventory_html(apps: list[dict[str, Any]], pending: list[dict[str, Any]]) -> str:
+    """What is set up already: every app, and every account and whether it can
+    sign in. Names only - never a reference to where a secret lives."""
+    if not apps and not pending:
+        return (
+            '<section class="inv"><h2>Your apps</h2>'
+            '<p class="empty">Nothing yet. The first app you connect appears here, '
+            "with its accounts.</p></section>"
+        )
+    waiting = {p["alias"] for p in pending}
+    rows = []
+    for a in apps:
+        chips = "".join(
+            f'<li class="{"wait" if alias in waiting else "ready"}">{html.escape(alias)}'
+            f'<span class="sr"> {"needs a password" if alias in waiting else "ready"}</span></li>'
+            for alias in a["accounts"]
+        ) or '<li class="none">No accounts yet</li>'
+        rows.append(
+            '<li class="app">'
+            f'<div class="name"><b>{html.escape(a["environment"])}</b>'
+            f'<span>{html.escape(_host(a["base_url"]))}</span></div>'
+            f'<ul class="who">{chips}</ul>'
+            f'<button type="button" class="link" data-add-to="{html.escape(a["environment"])}">'
+            "Add an account</button></li>"
+        )
+    known = {alias for a in apps for alias in a["accounts"]}
+    loose = [p for p in pending if p["alias"] not in known]
+    if loose:
+        chips = "".join(
+            f'<li class="wait">{html.escape(p["alias"])}<span class="sr"> needs a password</span></li>'
+            for p in loose
+        )
+        rows.append(f'<li class="app"><div class="name"><b>Other accounts</b></div><ul class="who">{chips}</ul></li>')
+    legend = (
+        '<p class="key"><span class="ready">Ready</span><span class="wait">Needs a password</span></p>'
+        if waiting else ""
+    )
+    return f'<section class="inv"><h2>Your apps</h2><ul class="apps">{"".join(rows)}</ul>{legend}</section>'
+
+
+def _existing_html(apps: list[dict[str, Any]]) -> str:
+    """Add accounts to an app that is already set up - no form to find again."""
+    if not apps:
+        return ""
+    options = "".join(
+        f'<option value="{html.escape(a["environment"])}">{html.escape(a["environment"])}'
+        f' ({html.escape(_host(a["base_url"]))})</option>'
+        for a in apps
+    )
+    return (
+        '<section class="panel" id="panel-more" role="tabpanel" aria-labelledby="tab-more" hidden>'
+        '<header class="phead"><h2>Add accounts to an app</h2>'
+        "<p>Another role for an app you have already connected: a reviewer, a "
+        "client, a read-only user. Its sign-in form is known, so only the accounts "
+        "are needed.</p></header>"
+        '<form id="more" autocomplete="off">'
+        '<label class="f"><span class="t">App</span>'
+        f'<select name="environment" id="more-env">{options}</select></label>'
+        '<p class="have" id="more-have"></p>'
+        '<div class="accounts" id="more-accounts"></div>'
+        '<div class="actions">'
+        '<button type="button" class="ghost" id="more-add">Add another account</button>'
+        '<button type="submit" class="primary" id="more-go">Check these accounts and save</button>'
+        "</div>"
+        '<div class="out" id="more-out" aria-live="polite"></div></form></section>'
     )
 
 
@@ -577,9 +837,8 @@ _FIELD_LABELS = {
 }
 
 
-def _pending_html(config_dir: Path) -> str:
-    """The section for accounts that exist but cannot sign in yet."""
-    accounts = pending_identities(config_dir)
+def _pending_html(accounts: list[dict[str, Any]]) -> str:
+    """Accounts that exist but cannot sign in yet."""
     if not accounts:
         return ""
 
@@ -587,25 +846,29 @@ def _pending_html(config_dir: Path) -> str:
     for a in accounts:
         rows = []
         for field in a["fields"]:
-            label, kind = _FIELD_LABELS.get(field, (field.upper(), "password"))
+            label, kind = _FIELD_LABELS.get(field, (field.replace("_", " ").capitalize(), "password"))
+            auto = "username" if kind == "text" else "new-password"
             rows.append(
                 f'<label class="f"><span class="t">{html.escape(label)}</span>'
-                f'<input type="{kind}" name="field_{html.escape(field)}" required></label>'
+                f'<input type="{kind}" name="field_{html.escape(field)}" autocomplete="{auto}" required></label>'
             )
-        where = f' <span>on {html.escape(a["environment"])}</span>' if a["environment"] else ""
+        where = f'<span class="env">{html.escape(a["environment"])}</span>' if a["environment"] else ""
         desc = f'<p class="desc">{html.escape(a["description"])}</p>' if a["description"] else ""
         cards.append(
-            f'<form class="card acct" data-alias="{html.escape(a["alias"])}">'
-            f'<div class="who"><b>{html.escape(a["alias"])}</b>{where}</div>{desc}'
-            + "".join(rows)
-            + '<button type="submit">Check these details and save</button>'
-            '<div class="out"></div></form>'
+            f'<form class="acct" data-alias="{html.escape(a["alias"])}" autocomplete="off">'
+            f'<div class="head"><b>{html.escape(a["alias"])}</b>{where}</div>{desc}'
+            f'<div class="grid">{"".join(rows)}</div>'
+            '<div class="actions"><button type="submit" class="primary">Check these details and save</button></div>'
+            '<div class="out" aria-live="polite"></div></form>'
         )
 
     return (
-        '<h2 class="sec">Accounts waiting for credentials</h2>'
-        '<p class="sub">These are already set up, but cannot sign in until you '
-        "add their details. Everything stays on this machine.</p>" + "".join(cards)
+        '<section class="panel" id="panel-wait" role="tabpanel" aria-labelledby="tab-wait" hidden>'
+        '<header class="phead"><h2>Waiting for passwords</h2>'
+        "<p>These accounts are set up but cannot sign in until their details are "
+        "added. Each is checked by signing in before anything is saved.</p></header>"
+        + "".join(cards)
+        + "</section>"
     )
 
 
@@ -613,325 +876,662 @@ _PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Set up QA Copilot</title>
+<meta name="referrer" content="no-referrer">
 <style>
-  /* Restrained, and deliberately so: this page asks for a password. Anything
-     that looks like a toy or a mock-up is the wrong thing to type one into. The
-     modern cues are in the typography, spacing and focus states rather than in
-     colour. */
+  /* This page takes passwords, so it loads nothing from anywhere else: no web
+     fonts, no images, no scripts but its own. The look comes from type,
+     colour and layout. Two fields of colour: a deep green-black rail that
+     says where you are and what is safe, and a white working area. Green is
+     kept for one meaning - verified, saved, can sign in. */
   :root {
     color-scheme: light dark;
-    --bg:#f7f8fa; --bg-tint:#eef1f6; --card:#ffffff;
-    --ink:#111318; --dim:#5a6272; --faint:#8b93a3;
-    --line:#e3e7ee; --line-strong:#cfd6e2;
-    --accent:#2563eb; --accent-ink:#ffffff; --accent-soft:#eaf1ff;
-    --ok:#0a7c46; --bad:#b3261e;
-    --note:#fffaeb; --note-line:#f3dfa6;
-    --radius:14px;
-    --shadow:0 1px 2px rgba(16,24,40,.04), 0 8px 24px -12px rgba(16,24,40,.14);
-    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+    --bg: light-dark(#ffffff, #07130d);
+    --ink: light-dark(#0b0b10, #e9f2ec);
+    --dim: light-dark(#4d5560, #a3b3aa);
+    --faint: light-dark(#79818c, #75877d);
+    --line: light-dark(#dfe4e2, #1c3127);
+    --field: light-dark(#ffffff, #0b1d14);
+    --field-line: light-dark(#c3cbc8, #2a4437);
+    --soft: light-dark(#f3f7f5, #0c1d14);
+    --rail: light-dark(#0b0b10, #030a06);
+    --rail-ink: #f2f6f3;
+    --rail-dim: #a6b1ab;
+    --rail-line: #24302a;
+    --go: #00a862;
+    --go-ink: light-dark(#00733f, #3fd18f);
+    --mist: light-dark(#eafaf2, #0b2a1b);
+    --bad: light-dark(#b42318, #ff8a7a);
+    --bad-soft: light-dark(#fff1ef, #2a1210);
+    --btn: light-dark(#0b0b10, #e9f2ec);
+    --btn-ink: light-dark(#ffffff, #07130d);
+    --ring: 0 0 0 3px light-dark(#00a86240, #3fd18f55);
+    --sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg:#0d1014; --bg-tint:#12161c; --card:#161b22;
-      --ink:#e8ecf2; --dim:#9aa4b2; --faint:#6e7a8a;
-      --line:#242c37; --line-strong:#333e4c;
-      --accent:#5b8cff; --accent-ink:#0b0f14; --accent-soft:#18233a;
-      --ok:#4ade80; --bad:#ff7b72;
-      --note:#241f12; --note-line:#4b3f1d;
-      --shadow:0 1px 2px rgba(0,0,0,.4), 0 12px 32px -16px rgba(0,0,0,.7);
-    }
-  }
-  * { box-sizing:border-box }
-  html { -webkit-text-size-adjust:100% }
-  body {
-    margin:0; color:var(--ink);
-    background:
-      radial-gradient(1100px 520px at 50% -12%, var(--bg-tint), transparent 70%),
-      var(--bg);
-    font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;
-    font-feature-settings:"cv02","cv03","cv04";
-  }
-  .wrap { max-width:680px; margin:0 auto; padding:48px 20px 96px }
+  :root[data-theme=light] { color-scheme: light }
+  :root[data-theme=dark] { color-scheme: dark }
+  * { box-sizing: border-box; min-width: 0 }
+  html { -webkit-text-size-adjust: 100% }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--sans); overflow-x: clip }
+  button, input, select { font: inherit; color: inherit }
 
-  /* --- header ------------------------------------------------------------ */
-  .brand { display:flex; align-items:center; gap:10px; margin:0 0 22px }
-  .brand .mark {
-    width:30px; height:30px; border-radius:9px; flex:0 0 auto;
-    background:linear-gradient(140deg, var(--accent), color-mix(in oklab, var(--accent) 55%, #22d3ee));
-    box-shadow:0 0 0 1px rgba(255,255,255,.14) inset;
-  }
-  .brand .who { font-weight:650; letter-spacing:-.01em }
-  h1 { font-size:26px; line-height:1.2; letter-spacing:-.022em; margin:0 0 6px; font-weight:680 }
-  .sub { color:var(--dim); margin:0 0 26px; font-size:15px }
+  .shell { display: grid; grid-template-columns: minmax(300px, 400px) minmax(0, 1fr); min-height: 100vh }
 
-  .note {
-    background:var(--note); border:1px solid var(--note-line);
-    border-radius:var(--radius); padding:15px 17px; margin:0 0 28px; font-size:14px;
+  /* --- the rail ----------------------------------------------------------- */
+  /* The colour runs the whole height; what is on it stays in view. */
+  .rail { background: var(--rail); color: var(--rail-ink) }
+  .rail-in {
+    padding: 40px clamp(24px, 3vw, 44px) 48px;
+    position: sticky; top: 0; min-height: 100vh; max-height: 100vh; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 32px;
   }
-  .note b { font-weight:650 }
+  .mark { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 15px; letter-spacing: -.005em }
+  .mark svg { flex: none }
+  .rail h1 { font-size: clamp(32px, 3.4vw, 42px); line-height: 1.05; letter-spacing: -.025em; margin: 0; font-weight: 700 }
+  .lede { margin: 12px 0 0; color: var(--rail-dim); font-size: 16px; max-width: 32ch }
+  .trust { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; font-size: 14.5px; color: var(--rail-dim) }
+  .trust li { display: grid; grid-template-columns: 22px 1fr; gap: 10px; align-items: start }
+  .trust li::before {
+    content: ""; width: 22px; height: 22px; border-radius: 50%; margin-top: 1px;
+    background: var(--go) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22'%3E%3Cpath d='M6.5 11.5l3 3 6-6.5' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/22px no-repeat;
+  }
+  .trust b { color: var(--rail-ink); font-weight: 600; display: block }
 
-  h2.sec {
-    font-size:13px; font-weight:650; letter-spacing:.08em; text-transform:uppercase;
-    color:var(--faint); margin:34px 0 10px;
-  }
-  h2.sec:first-of-type { margin-top:0 }
-  h3.sec {
-    font-size:12px; font-weight:650; letter-spacing:.08em; text-transform:uppercase;
-    color:var(--faint); margin:26px 0 14px;
-    padding-top:18px; border-top:1px solid var(--line);
-  }
+  .inv { border-top: 1px solid var(--rail-line); padding-top: 24px; margin-top: auto }
+  .inv h2 { font-size: 15px; font-weight: 650; margin: 0 0 12px; color: var(--rail-ink) }
+  .inv .empty { color: var(--rail-dim); font-size: 14px; margin: 0 }
+  .apps { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px }
+  .app { background: #ffffff0d; border: 1px solid var(--rail-line); border-radius: 12px; padding: 14px 16px }
+  .app .name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px }
+  .app .name b { font-size: 15.5px }
+  .app .name span { color: var(--rail-dim); font: 13px var(--mono); overflow-wrap: anywhere }
+  .who { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px }
+  .who li { font: 12.5px/1 var(--mono); padding: 6px 9px 6px 22px; border-radius: 999px; position: relative; border: 1px solid var(--rail-line) }
+  .who li::before { content: ""; position: absolute; left: 9px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50% }
+  .who li.ready::before { background: var(--go) }
+  .who li.wait::before { border: 1.5px solid #f0b429; width: 4px; height: 4px; margin-top: -3.5px }
+  .who li.none { padding-left: 9px; color: var(--rail-dim); font-family: var(--sans) }
+  .who li.none::before { display: none }
+  .key { display: flex; gap: 16px; margin: 12px 0 0; font-size: 12.5px; color: var(--rail-dim) }
+  .key span { position: relative; padding-left: 14px }
+  .key span::before { content: ""; position: absolute; left: 0; top: 50%; width: 7px; height: 7px; margin-top: -4px; border-radius: 50%; background: var(--go) }
+  .key .wait::before { background: none; border: 1.5px solid #f0b429; width: 4px; height: 4px }
+  .link { background: none; border: 0; padding: 0; margin-top: 12px; color: #6fe0a8; font-size: 14px; font-weight: 600; cursor: pointer; min-height: 32px }
+  .link:hover { text-decoration: underline; text-underline-offset: 3px }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap }
 
-  /* --- cards ------------------------------------------------------------- */
-  .card {
-    background:var(--card); border:1px solid var(--line);
-    border-radius:18px; padding:26px; box-shadow:var(--shadow);
-  }
-  .acct { margin-bottom:16px }
-  .acct .who { font-size:16px; font-weight:650; letter-spacing:-.01em; margin-bottom:2px }
-  .acct .who span { color:var(--dim); font-weight:400; font-size:14px }
-  .acct .desc { color:var(--dim); font-size:13.5px; margin:0 0 18px }
+  /* --- the work area --------------------------------------------------- */
+  .work { padding: 40px clamp(20px, 5vw, 72px) 96px; max-width: 920px; width: 100% }
+  .tabs { display: flex; gap: 4px; padding: 4px; background: var(--soft); border-radius: 12px; margin: 0 0 36px; width: fit-content; max-width: 100%; overflow-x: auto }
+  .tab { border: 0; background: none; padding: 10px 16px; border-radius: 9px; font-size: 15px; font-weight: 600; color: var(--dim); cursor: pointer; white-space: nowrap; min-height: 44px; display: inline-flex; align-items: center; gap: 8px }
+  .tab[aria-selected=true] { background: var(--bg); color: var(--ink); box-shadow: 0 1px 2px #0000001a, 0 0 0 1px var(--line) }
+  .tab .count { background: #f0b429; color: #0b0b10; font-size: 12px; font-weight: 700; border-radius: 999px; padding: 1px 8px }
+  .phead h2 { font-size: clamp(26px, 2.6vw, 32px); line-height: 1.1; letter-spacing: -.02em; margin: 0 0 8px; font-weight: 700 }
+  .phead p { margin: 0 0 28px; color: var(--dim); max-width: 62ch }
+
+  /* where you are in connecting an app */
+  .stepper { list-style: none; margin: 0 0 32px; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; counter-reset: s }
+  .stepper li { counter-increment: s; border-top: 3px solid var(--line); padding-top: 10px; font-size: 14px; font-weight: 600; color: var(--faint) }
+  .stepper li::before { content: counter(s); display: block; font-size: 12.5px; font-weight: 600; color: var(--faint); margin-bottom: 2px }
+  .stepper li.on { border-color: var(--ink); color: var(--ink) }
+  .stepper li.on::before { color: var(--ink) }
+  .stepper li.done { border-color: var(--go); color: var(--go-ink) }
+  .stepper li.done::before { content: "Done"; color: var(--go-ink) }
 
   /* --- fields ------------------------------------------------------------ */
-  label.f { display:block; margin:0 0 20px }
-  label.f > span.t { display:block; font-weight:600; font-size:14px; margin-bottom:3px }
-  label.f > span.h { display:block; color:var(--dim); font-size:13px; margin-bottom:8px }
-  input[type=text], input[type=password] {
-    width:100%; padding:11px 13px; border-radius:10px;
-    border:1px solid var(--line-strong); background:var(--bg);
-    color:var(--ink); font-size:15px; font-family:inherit;
-    transition:border-color .14s ease, box-shadow .14s ease, background .14s ease;
+  .f { display: block; margin: 0 0 22px }
+  .f .t { display: block; font-weight: 600; font-size: 15px; margin-bottom: 2px }
+  .f .h { display: block; color: var(--dim); font-size: 13.5px; margin-bottom: 8px }
+  .f .t + input, .f .t + select { margin-top: 6px }
+  input[type=text], input[type=password], select {
+    display: block; width: 100%; min-height: 48px; padding: 11px 14px; font-size: 16px;
+    border: 1px solid var(--field-line); border-radius: 10px; background: var(--field);
+    transition: border-color .12s, box-shadow .12s;
   }
-  input[type=text]:hover, input[type=password]:hover { border-color:var(--accent) }
-  input[type=text]:focus, input[type=password]:focus {
-    outline:none; border-color:var(--accent); background:var(--card);
-    box-shadow:0 0 0 3.5px color-mix(in oklab, var(--accent) 22%, transparent);
-  }
-  input::placeholder { color:var(--faint) }
-  /* An address and a path are read character by character, so they get the
-     monospace face: a long Keycloak redirect path is otherwise a wall. */
-  input[name=app_url], input[name=login_path] { font-family:var(--mono); font-size:13.5px }
-  .row { display:flex; gap:16px }
-  .row > * { flex:1; min-width:0 }
-  @media (max-width:560px) { .row { flex-direction:column; gap:0 } }
+  input:hover, select:hover { border-color: var(--dim) }
+  input:focus, select:focus { outline: none; border-color: var(--go); box-shadow: var(--ring) }
+  input[name=app_url], input[name=login_path] { font-family: var(--mono); font-size: 15px }
+  input::placeholder { color: var(--faint) }
+  input:disabled, select:disabled { background: var(--soft); color: var(--dim) }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); column-gap: 20px }
 
-  fieldset {
-    border:1px solid var(--line); border-radius:12px;
-    padding:16px 18px 14px; margin:0 0 20px; background:var(--bg);
-  }
-  legend { font-weight:600; font-size:13.5px; padding:0 7px; color:var(--dim) }
-  label.cap { display:flex; align-items:baseline; gap:9px; margin:9px 0; font-size:14px }
-  label.cap span { color:var(--dim); font-size:13px }
-  /* Monospace is for the capability tokens a test will name, not for prose. */
-  fieldset label.cap b { font-weight:600; font-family:var(--mono); font-size:13px }
-  input[type=checkbox] { accent-color:var(--accent); width:15px; height:15px; margin:0 }
-
-  label.nologin {
-    display:block; margin:0 0 20px; padding:14px 16px; border-radius:12px;
-    border:1px solid var(--line); background:var(--bg); cursor:pointer;
-    transition:border-color .14s ease, background .14s ease;
-  }
-  label.nologin:hover { border-color:var(--line-strong) }
-  label.nologin:has(input:checked) { border-color:var(--accent); background:var(--accent-soft) }
-  label.nologin b { margin-left:7px; font-weight:600; font-family:inherit; font-size:15px }
-  label.nologin span { display:block; margin-top:5px; color:var(--dim); font-size:13px }
+  .switch { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; align-items: center; margin: 0 0 26px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; cursor: pointer }
+  .switch input { appearance: none; width: 42px; height: 24px; margin: 0; border-radius: 999px; background: var(--field-line); position: relative; cursor: pointer; transition: background .15s }
+  .switch input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform .15s; box-shadow: 0 1px 2px #0003 }
+  .switch input:checked { background: var(--go) }
+  .switch input:checked::after { transform: translateX(18px) }
+  .switch input:focus-visible { outline: none; box-shadow: var(--ring) }
+  .switch b { font-weight: 600 }
+  .switch span { grid-column: 2; color: var(--dim); font-size: 13.5px }
 
   /* --- buttons ----------------------------------------------------------- */
-  button {
-    appearance:none; border:1px solid transparent; border-radius:10px;
-    padding:11px 20px; font-size:14.5px; font-weight:600; font-family:inherit;
-    background:var(--accent); color:var(--accent-ink); cursor:pointer;
-    transition:filter .14s ease, box-shadow .14s ease, transform .06s ease;
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-top: 8px }
+  button.primary, button.ghost, .shared button {
+    min-height: 48px; padding: 0 22px; border-radius: 10px; font-size: 15.5px; font-weight: 600; cursor: pointer;
+    border: 1px solid transparent; transition: background .12s, border-color .12s, transform .05s;
   }
-  button:hover { filter:brightness(1.07) }
-  button:active { transform:translateY(1px) }
-  button:focus-visible {
-    outline:none; box-shadow:0 0 0 3.5px color-mix(in oklab, var(--accent) 30%, transparent);
-  }
-  button[disabled] { opacity:.55; cursor:default; filter:none }
-  #look { background:transparent; color:var(--accent); border-color:var(--line-strong) }
-  #look:hover { background:var(--accent-soft); filter:none }
+  button.primary { background: var(--btn); color: var(--btn-ink) }
+  button.primary:hover { background: light-dark(#2a2a33, #ffffff) }
+  button.ghost { background: var(--bg); color: var(--ink); border-color: var(--field-line) }
+  button.ghost:hover { border-color: var(--ink) }
+  button:active { transform: translateY(1px) }
+  button:focus-visible { outline: none; box-shadow: var(--ring) }
+  button[disabled] { opacity: .6; cursor: progress }
+  button[hidden] { display: none }
 
-  /* --- results ----------------------------------------------------------- */
-  #out, .acct .out {
-    margin-top:18px; white-space:pre-wrap; border-radius:11px;
-    font:13px/1.6 var(--mono); padding:0;
-  }
-  #out.show, .acct .out:not(:empty) {
-    padding:14px 16px; border:1px solid var(--line); background:var(--bg);
-  }
-  .ok { color:var(--ok); font-weight:650 }
-  .bad { color:var(--bad); font-weight:650 }
+  /* --- one account ----------------------------------------------------- */
+  .accounts { display: grid; gap: 16px; margin: 0 0 16px }
+  .account, form.acct { border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px 4px; background: var(--bg) }
+  form.acct { margin: 0 0 16px; padding-bottom: 20px }
+  .account .head, form.acct .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 14px }
+  .account .head b, form.acct .head b { font-size: 16px; font-weight: 650 }
+  form.acct .head b { font-family: var(--mono); font-size: 15px }
+  form.acct .env { color: var(--dim); font-size: 13.5px; margin-left: auto }
+  form.acct .desc { color: var(--dim); margin: -8px 0 16px; font-size: 14.5px }
+  .remove { background: none; border: 0; color: var(--dim); font-size: 14px; cursor: pointer; padding: 8px; margin: -8px; min-height: 44px }
+  .remove:hover { color: var(--bad) }
+  .roles { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 20px }
+  .chip { min-height: 40px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--field-line); background: var(--bg); font-size: 14.5px; font-weight: 500; cursor: pointer }
+  .chip:hover { border-color: var(--ink) }
+  .chip[aria-pressed=true] { background: var(--ink); color: var(--bg); border-color: var(--ink) }
+  .chip:disabled { cursor: default; opacity: .6 }
+  .result:empty { display: none }
+  .result { margin: 0 0 18px; font-size: 14.5px; white-space: pre-wrap }
+  .account.saved { border-color: var(--go); background: var(--mist) }
+  .account.saved .roles, .account.saved .remove, .account.saved label:has([data-field]) { display: none }
+  .account.failed { border-color: var(--bad) }
+  .tag { display: inline-flex; align-items: center; gap: 6px; font-weight: 650 }
+  .tag.ok { color: var(--go-ink) }
+  .tag.bad { color: var(--bad) }
+  .tag.ok::before { content: ""; width: 16px; height: 16px; border-radius: 50%; background: var(--go) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 8.3l2.2 2.2 4.6-5' fill='none' stroke='%23fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/16px no-repeat }
+  .tag.bad::before { content: "!"; width: 16px; height: 16px; border-radius: 50%; background: var(--bad); color: var(--bg); font-size: 11px; font-weight: 800; display: inline-grid; place-items: center }
 
+  .found { margin: 0 0 22px; padding: 14px 16px; border-radius: 12px; background: var(--mist); font-size: 14.5px }
+  .found b { color: var(--go-ink) }
+  .found code { font: 13.5px var(--mono); overflow-wrap: anywhere }
+  .shared { border: 1px solid var(--go); background: var(--mist); border-radius: 14px; padding: 18px 20px; margin: 0 0 22px }
+  .shared p { margin: 0 0 14px }
+  .shared .or { color: var(--dim); font-size: 14px; margin: 14px 0 0 }
+  .shared button { background: var(--go); color: #fff }
+  .shared button:hover { background: #00965a }
+  .have { color: var(--dim); font-size: 14.5px; margin: -6px 0 18px }
+
+  /* --- what happened ---------------------------------------------------- */
+  .out:empty, #out:empty { display: none }
+  .out, #out { margin-top: 22px; padding: 16px 18px; border-radius: 12px; border: 1px solid var(--line); background: var(--soft); white-space: pre-wrap; font-size: 15px }
+  .out.ok, #out.ok { border-color: var(--go); background: var(--mist) }
+  .out.bad, #out.bad { border-color: var(--bad); background: var(--bad-soft) }
+  .out.busy::before, #out.busy::before { content: ""; display: inline-block; width: 14px; height: 14px; margin: 0 10px -2px 0; border: 2px solid var(--field-line); border-top-color: var(--ink); border-radius: 50%; animation: spin .8s linear infinite }
+  @keyframes spin { to { transform: rotate(360deg) } }
+
+  /* Narrow: the task comes first. The rail keeps what to trust before typing
+     a password, in one line each; the tabs stand in for the list of apps. */
+  @media (max-width: 860px) {
+    .shell { grid-template-columns: minmax(0, 1fr) }
+    .rail-in { position: static; min-height: 0; max-height: none; padding: 24px max(5vw, 16px); gap: 18px }
+    .rail h1 { font-size: 32px }
+    .lede { margin-top: 8px; font-size: 15px; max-width: none }
+    .trust { gap: 8px; font-size: 14px }
+    .trust li { grid-template-columns: 18px 1fr; gap: 8px }
+    .trust li::before { width: 18px; height: 18px; background-size: 18px }
+    .trust .more { display: none }
+    .inv { display: none }
+    .work { padding: 24px max(5vw, 16px) 72px }
+  }
+  @media (max-width: 560px) {
+    .tabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100% }
+    .tab { white-space: normal; justify-content: center; text-align: center; line-height: 1.2; padding: 8px 6px; font-size: 14px }
+    .tab .count { padding: 1px 6px }
+    .stepper li { font-size: 13px }
+  }
   @media (prefers-reduced-motion: reduce) {
-    * { transition:none !important; animation:none !important }
+    *, *::before, *::after { transition: none !important; animation: none !important }
   }
-</style></head><body><div class="wrap">
-<div class="brand"><div class="mark"></div><div class="who">QA Copilot</div></div>
-<h1>Set up QA Copilot</h1>
-<p class="sub">Point it at the application you want to test.</p>
+</style></head><body>
+<div class="shell">
+<aside class="rail"><div class="rail-in">
+  <div class="mark"><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect width="26" height="26" rx="7" fill="#00a862"/><path d="M7.5 13.5l3.6 3.6L18.5 9" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>QA Copilot</div>
+  <div>
+    <h1>Set up QA Copilot</h1>
+    <p class="lede">Connect the app you test and the accounts it signs in with. Every role, in one visit.</p>
+  </div>
+  <ul class="trust">
+    <li><span><b>Only on this computer</b><span class="more">The assistant cannot see this page.</span></span></li>
+    <li><span><b>Passwords stay in your secret store</b><span class="more">Each account is proved by signing in before it is saved.</span></span></li>
+    <li><span><b>The assistant gets a nickname</b><span class="more">It knows ADMIN_USER and what it may do, never the password.</span></span></li>
+  </ul>
+  {{INVENTORY}}
+</div></aside>
 
-<div class="note"><b>This page is on your machine only.</b> The AI assistant
-cannot see it. The password you type goes straight into your local secret
-store — the assistant is told the account's <i>nickname</i> and what it is
-allowed to do, never the credential.</div>
+<main class="work">
+{{TABS}}
+
+<section class="panel" id="panel-new" role="tabpanel" aria-labelledby="tab-new">
+  <header class="phead"><h2>Connect an app</h2>
+  <p>Give its address. QA Copilot opens the sign-in page itself to see what it asks for, then checks every account you add by signing in.</p></header>
+  <ol class="stepper" id="stepper" aria-label="Progress">
+    <li class="on" data-step="1">Where it is</li>
+    <li data-step="2">Its sign-in form</li>
+    <li data-step="3">Test accounts</li>
+  </ol>
+  <form id="f" autocomplete="off">
+    <input type="hidden" name="t" value="{{TOKEN}}">
+
+    <label class="f"><span class="t">Web address of your app</span>
+      <span class="h">On your own machine, something like http://localhost:3000</span>
+      <input type="text" name="app_url" id="app_url" placeholder="https://app.example.com" required inputmode="url" spellcheck="false"></label>
+
+    <label class="switch"><input type="checkbox" id="nologin" name="no_login" value="1">
+      <b>This site needs no sign-in</b>
+      <span>For a public site. Nothing is asked about accounts and nothing secret is stored.</span></label>
+
+    <div class="grid">
+      <label class="f"><span class="t">Call it</span>
+        <span class="h">A short name you will use in tests</span>
+        <input type="text" name="environment" id="environment" value="local" spellcheck="false"></label>
+      <label class="f" id="login-path-field"><span class="t">Sign-in page</span>
+        <span class="h">The path, or a full address if sign-in is elsewhere</span>
+        <input type="text" name="login_path" id="login_path" value="/login" spellcheck="false"></label>
+    </div>
+
+    <div class="actions"><button type="button" class="primary" id="look">Look at the sign-in page</button></div>
+
+    <div id="creds" hidden>
+      <div class="found" id="found"></div>
+      <div class="shared" id="shared" hidden></div>
+      <div class="accounts" id="accounts"></div>
+    </div>
+    <div class="actions">
+      <button type="button" class="ghost" id="add-account" hidden>Add another account</button>
+      <button type="submit" class="primary" id="go" hidden>Check these details and save</button>
+    </div>
+    <div id="out" aria-live="polite"></div>
+  </form>
+</section>
+
+{{EXISTING}}
 
 {{PENDING}}
-
-<h2 class="sec">Connect an application</h2>
-<form class="card" id="f" autocomplete="off">
-  <input type="hidden" name="t" value="{{TOKEN}}">
-
-  <label class="f"><span class="t">Web address of your app</span>
-    <span class="h">If it runs on your own machine, something like http://localhost:3000</span>
-    <input type="text" name="app_url" placeholder="http://localhost:3000" required></label>
-
-  <label class="cap nologin"><input type="checkbox" id="nologin" name="no_login" value="1">
-    <b>This site needs no sign-in</b>
-    <span>Tick this for a public site. Nothing will be asked about accounts or
-    passwords, and nothing secret is stored.</span></label>
-
-  <div class="row">
-    <label class="f"><span class="t">Call this environment</span>
-      <span class="h">A short word you will use in tests</span>
-      <input type="text" name="environment" value="local"></label>
-    <label class="f"><span class="t">Sign-in page</span>
-      <span class="h">The part after the address, or a full address if
-      sign-in happens somewhere else</span>
-      <input type="text" name="login_path" value="/login"></label>
-  </div>
-
-  <label class="f"><span class="t">Nickname for this test account</span>
-    <span class="h">"admin" becomes ADMIN_USER — this is what the assistant sees</span>
-    <input type="text" name="account" value="admin"></label>
-
-  <fieldset><legend>What is this account allowed to do?</legend>
-    {{CAPABILITIES}}
-    <label class="f"><span class="t">Anything else it can do</span>
-      <span class="h">Your own words, separated by commas — tests ask for an
-      account by these. For formsflow: <code>design_forms</code>,
-      <code>review_tasks</code> or <code>submit_forms</code></span>
-      <input type="text" name="more_caps" placeholder="design_forms"></label>
-  </fieldset>
-
-  <button type="button" id="look">Look at the sign-in page</button>
-  <div id="creds"></div>
-  <button type="submit" id="go" hidden>Check these details and save</button>
-  <div id="out"></div>
-</form>
+</main>
+</div>
 
 <script>
+{
 const TOKEN = "{{TOKEN}}";
-document.querySelectorAll('form.acct').forEach((form) => {
+const PRESETS = {{PRESETS_JSON}};
+const APPS = {{APPS_JSON}};
+const LABELS = {username: ['Username or email', 'text'], password: ['Password', 'password']};
+const $ = (s, el) => (el || document).querySelector(s);
+const $$ = (s, el) => [...(el || document).querySelectorAll(s)];
+
+function esc(t) {
+  const d = document.createElement('div');
+  d.textContent = t == null ? '' : String(t);
+  return d.innerHTML;
+}
+
+// A result box: busy while a browser works, then green or red.
+function say(box, kind, html) {
+  box.className = (box.id === 'out' ? '' : 'out ') + (kind || '');
+  box.innerHTML = html;
+}
+const tag = (ok, text) => '<span class="tag ' + (ok ? 'ok' : 'bad') + '">' + esc(text) + '</span> ';
+
+// --- tabs ------------------------------------------------------------------
+function show(name) {
+  $$('.tab').forEach(t => t.setAttribute('aria-selected', String(t.dataset.tab === name)));
+  $$('.panel').forEach(p => { p.hidden = p.id !== 'panel-' + name; });
+}
+$$('.tab').forEach(t => t.addEventListener('click', () => show(t.dataset.tab)));
+$$('[data-add-to]').forEach(b => b.addEventListener('click', () => {
+  const sel = $('#more-env');
+  if (!sel) return;
+  sel.value = b.dataset.addTo;
+  sel.dispatchEvent(new Event('change'));
+  show('more');
+  $('#panel-more').scrollIntoView({behavior: 'smooth', block: 'start'});
+}));
+
+// --- accounts waiting for a password --------------------------------------
+$$('form.acct').forEach(form => {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const btn = form.querySelector('button'), box = form.querySelector('.out');
+    const btn = $('button', form), box = $('.out', form);
     btn.disabled = true; btn.textContent = 'Signing in to check…';
-    box.textContent = 'Opening a browser to try these details.';
+    say(box, 'busy', 'Opening a browser to try these details.');
     const data = new URLSearchParams();
     data.append('t', TOKEN);
     data.append('alias', form.dataset.alias);
     for (const [k, v] of new FormData(form)) data.append(k, v);
     try {
-      const r = await fetch('/fill', {method:'POST', body:data});
-      const j = await r.json();
+      const j = await (await fetch('/fill', {method: 'POST', body: data})).json();
       if (j.state === 'done') {
-        box.innerHTML = '<b class="ok">Saved.</b> ' + form.dataset.alias +
-          ' can sign in now. Go back to your assistant and ask it to run the test.';
+        say(box, 'ok', tag(true, 'Saved') + esc(form.dataset.alias) +
+          ' can sign in now. Go back to your assistant and ask it to run the test.');
         btn.textContent = 'Saved';
-        form.querySelectorAll('input').forEach(i => { i.value = ''; i.disabled = true; });
+        $$('input', form).forEach(i => { i.value = ''; i.disabled = true; });
       } else {
-        box.innerHTML = '<b class="bad">Not saved.</b>\\n' + (j.detail || '');
+        say(box, 'bad', tag(false, 'Not saved') + esc(j.detail || ''));
         btn.disabled = false; btn.textContent = 'Try again';
       }
     } catch (err) {
-      box.innerHTML = '<b class="bad">Could not reach the setup service.</b>\\n' + err;
+      say(box, 'bad', tag(false, 'Could not reach the setup service') + esc(err));
       btn.disabled = false; btn.textContent = 'Try again';
     }
   });
 });
 
-const f = document.getElementById('f'), out = document.getElementById('out'),
-      go = document.getElementById('go'), look = document.getElementById('look'),
-      creds = document.getElementById('creds');
+// --- one account card ----------------------------------------------------
+// `fields` is what the sign-in form asks for: [{name,label,kind}]. A role
+// fills in the nickname and what the account may do; both stay editable.
+function roleGroups(formsflow) {
+  const order = formsflow ? ['formsflow', 'Common roles'] : ['Common roles'];
+  return order.filter(g => PRESETS[g]);
+}
 
-// Step one. Which credentials a form wants cannot be guessed — some ask for a
-// PIN or a clinic code as well — so the page is built from what is on it.
-const nologin = document.getElementById('nologin');
+function accountCard(fields, formsflow) {
+  const card = document.createElement('div');
+  card.className = 'account';
+  const chips = roleGroups(formsflow).flatMap(g =>
+    Object.entries(PRESETS[g]).map(([key, r]) =>
+      '<button type="button" class="chip" aria-pressed="false" data-preset="' +
+      esc(g + '|' + key) + '">' + esc(r.label) + '</button>'));
+  card.innerHTML =
+    '<div class="head"><b>Account</b><button type="button" class="remove">Remove</button></div>' +
+    '<div class="roles" role="group" aria-label="Role">' + chips.join('') +
+    '<button type="button" class="chip" aria-pressed="false" data-preset="">Something else</button></div>' +
+    '<div class="grid">' +
+    '<label class="f"><span class="t">Nickname</span>' +
+    '<span class="h">"reviewer" becomes REVIEWER_USER</span>' +
+    '<input type="text" data-account required spellcheck="false"></label>' +
+    '<label class="f"><span class="t">What it can do</span>' +
+    '<span class="h">Words, separated by commas</span>' +
+    '<input type="text" data-caps value="browse" spellcheck="false"></label>' +
+    fields.map(fl =>
+      '<label class="f"><span class="t">' + esc(fl.label) + '</span>' +
+      '<input type="' + (fl.kind === 'text' ? 'text' : 'password') + '" data-field="' +
+      esc(fl.name) + '" autocomplete="' + (fl.kind === 'text' ? 'username' : 'new-password') +
+      '" spellcheck="false" required></label>').join('') +
+    '</div><div class="result" aria-live="polite"></div>';
+  $$('.chip', card).forEach(chip => chip.addEventListener('click', () => {
+    $$('.chip', card).forEach(c => c.setAttribute('aria-pressed', String(c === chip)));
+    const nick = $('[data-account]', card), caps = $('[data-caps]', card);
+    if (!chip.dataset.preset) { nick.value = ''; caps.value = 'browse'; nick.focus(); return; }
+    const [group, key] = chip.dataset.preset.split('|');
+    nick.value = key;
+    caps.value = PRESETS[group][key].capabilities.join(', ');
+    const first = $('[data-field]', card);
+    if (first) first.focus();
+  }));
+  $('.remove', card).addEventListener('click', () => {
+    const box = card.parentElement;
+    card.remove();
+    renumber(box);
+  });
+  return card;
+}
+
+function renumber(box) {
+  const cards = $$('.account', box);
+  const open = cards.filter(c => !c.classList.contains('saved'));
+  cards.forEach((c, i) => {
+    $('.head b', c).textContent = 'Account ' + (i + 1);
+    $('.remove', c).hidden = c.classList.contains('saved') || open.length === 1;
+  });
+}
+
+function addCard(box, fields, formsflow) {
+  const card = accountCard(fields, formsflow);
+  box.appendChild(card);
+  renumber(box);
+  return card;
+}
+
+// Only cards not saved yet: after a partial success, "try again" retries the
+// ones that failed and leaves the saved ones alone.
+const openCards = box => $$('.account:not(.saved)', box);
+
+function collect(cards) {
+  return JSON.stringify(cards.map(c => {
+    const values = {};
+    $$('[data-field]', c).forEach(i => { values[i.dataset.field] = i.value; });
+    return {
+      account: $('[data-account]', c).value.trim(),
+      capabilities: $('[data-caps]', c).value,
+      values,
+    };
+  }));
+}
+
+function showResults(cards, results) {
+  const saved = [];
+  (results || []).forEach((r, i) => {
+    const c = cards[i];
+    if (!c) return;
+    const res = $('.result', c);
+    if (r.state === 'done') {
+      saved.push(r.alias);
+      c.classList.remove('failed');
+      c.classList.add('saved');
+      res.innerHTML = tag(true, 'Saved as ' + r.alias) + esc(r.detail);
+      $$('input, select, .chip', c).forEach(i => {
+        if (i.dataset && i.dataset.field) i.value = '';
+        i.disabled = true;
+      });
+    } else {
+      c.classList.add('failed');
+      res.innerHTML = tag(false, 'Not saved') + esc(r.detail);
+    }
+  });
+  if (cards[0] && cards[0].parentElement) renumber(cards[0].parentElement);
+  return saved;
+}
+
+function nextStep(aliases) {
+  if (!aliases.length) return '';
+  return '\\n\\nGo back to your assistant and ask it to write a test. It knows these ' +
+    'accounts as ' + aliases.join(', ') + '.';
+}
+
+// --- connect an application ----------------------------------------------
+const f = $('#f'), out = $('#out'), go = $('#go'), look = $('#look'),
+      creds = $('#creds'), box = $('#accounts'), addBtn = $('#add-account'),
+      nologin = $('#nologin'), found = $('#found');
+let formFields = [], isFormsflow = false;
+// Once the first account has created the app, later attempts add to it.
+let createdEnv = null;
+
+function step(n) {
+  $$('#stepper li').forEach(li => {
+    const k = Number(li.dataset.step);
+    li.className = k < n ? 'done' : (k === n ? 'on' : '');
+  });
+}
+
 nologin.addEventListener('change', () => {
   const off = nologin.checked;
   // No sign-in means no form to inspect and no credentials to collect.
-  document.querySelector('[name=login_path]').closest('label').style.display = off ? 'none' : '';
+  $('#login-path-field').hidden = off;
+  $('#stepper').hidden = off;
   look.hidden = off;
   go.hidden = !off;
-  creds.innerHTML = '';
-  out.className = ''; out.textContent = '';
+  addBtn.hidden = true;
+  creds.hidden = true;
+  box.innerHTML = '';
+  say(out, '', '');
+  go.textContent = off ? 'Save this app' : 'Check these details and save';
 });
 
+addBtn.addEventListener('click', () => {
+  const card = addCard(box, formFields, isFormsflow);
+  $('.chip', card).focus();
+});
+
+// Step one. Which credentials a form wants cannot be guessed - some ask for a
+// PIN or a clinic code as well - so the cards are built from what is on it.
 look.addEventListener('click', async () => {
+  if (!f.app_url.value.trim()) { f.app_url.focus(); return; }
   look.disabled = true; look.textContent = 'Opening your sign-in page…';
-  out.className = 'show'; out.textContent = 'Looking at the form.';
+  say(out, 'busy', 'Looking at the form in a browser on this computer.');
   const data = new URLSearchParams();
   data.append('t', TOKEN);
   data.append('app_url', f.app_url.value);
   data.append('login_path', f.login_path.value);
   try {
-    const j = await (await fetch('/inspect', {method:'POST', body:data})).json();
+    const j = await (await fetch('/inspect', {method: 'POST', body: data})).json();
     if (!j.ok) {
-      out.innerHTML = '<b class="bad">I could not read that sign-in page.</b>\\n\\n' +
-        (j.problems || []).join('\\n');
+      say(out, 'bad', tag(false, 'I could not read that sign-in page') + '\\n\\n' +
+        esc((j.problems || []).join('\\n')));
       look.disabled = false; look.textContent = 'Try again';
       return;
     }
-    creds.innerHTML = '<h3 class="sec">This form asks for</h3>' + j.fields.map(fl =>
-      '<label class="f"><span class="t">' + fl.label + '</span>' +
-      '<input type="' + fl.kind + '" data-field="' + fl.name + '" required></label>'
-    ).join('');
-    out.className = ''; out.textContent = '';
-    look.hidden = true; go.hidden = false;
+    formFields = j.fields;
+    isFormsflow = !!j.formsflow;
+    found.innerHTML = '<b>Found the sign-in form</b> at <code>' + esc(j.sign_in_host) +
+      '</code>. It asks for ' + esc(formFields.map(x => x.label.toLowerCase()).join(', ')) + '.';
+    box.innerHTML = '';
+    addCard(box, formFields, isFormsflow);
+    offerShared(j.sign_in_host, j.same_sign_in || []);
+    creds.hidden = false;
+    say(out, '', '');
+    look.hidden = true; go.hidden = false; addBtn.hidden = false;
+    step(3);
+    $('.chip', box).focus();
   } catch (err) {
-    out.innerHTML = '<b class="bad">Could not reach the setup service.</b>\\n' + err;
+    say(out, 'bad', tag(false, 'Could not reach the setup service') + esc(err));
     look.disabled = false; look.textContent = 'Try again';
   }
 });
 
+// The effort saver: an app that signs in at the same identity provider as
+// one already set up can use the same accounts, and nothing is typed again.
+const shared = $('#shared');
+function offerShared(host, apps) {
+  shared.hidden = !apps.length;
+  if (!apps.length) { shared.innerHTML = ''; return; }
+  shared.innerHTML = apps.map(a =>
+    '<p>This app signs in at <b>' + esc(host) + '</b>, the same place as <b>' + esc(a.environment) +
+    '</b>. Its accounts (' + esc(a.accounts.join(', ')) + ') can work here too, with ' +
+    'nothing typed again.</p><button type="button" class="use-shared" data-env="' +
+    esc(a.environment) + '">Use the same accounts as ' + esc(a.environment) + '</button>'
+  ).join('') + '<p class="or">Or add different accounts for this app below.</p>';
+  $$('.use-shared', shared).forEach(btn => btn.addEventListener('click', async () => {
+    btn.disabled = true; btn.textContent = 'Signing in to check…';
+    say(out, 'busy', 'Signing in to the new app with an existing account, to prove the sign-in is shared.');
+    const data = new URLSearchParams();
+    data.append('t', TOKEN);
+    data.append('app_url', f.app_url.value);
+    data.append('environment', f.environment.value);
+    data.append('login_path', f.login_path.value);
+    data.append('same_as', btn.dataset.env);
+    try {
+      const j = await (await fetch('/link', {method: 'POST', body: data})).json();
+      if (j.state === 'done') {
+        say(out, 'ok', tag(true, 'Done') + esc(j.detail) +
+          esc(nextStep((j.accounts || []).map(a => a.alias))));
+        btn.textContent = 'Linked'; creds.hidden = true; go.hidden = true; addBtn.hidden = true;
+        step(4);
+      } else {
+        say(out, 'bad', tag(false, 'Not linked') + esc(j.detail));
+        btn.disabled = false; btn.textContent = 'Try again';
+      }
+    } catch (err) {
+      say(out, 'bad', tag(false, 'Could not reach the setup service') + esc(err));
+      btn.disabled = false; btn.textContent = 'Try again';
+    }
+  }));
+}
+
 f.addEventListener('submit', async (e) => {
   e.preventDefault();
-  go.disabled = true; go.textContent = 'Signing in to check…';
-  out.className = 'show'; out.textContent =
-    'Opening a browser to look at your sign-in page. This can take a moment.';
+  const cards = openCards(box);
   const data = new URLSearchParams();
-  for (const [k, v] of new FormData(f)) {
-    if (k === 'cap' || k === 'more_caps') continue;
-    data.append(k, v);
+  data.append('t', TOKEN);
+  data.append('app_url', f.app_url.value);
+  data.append('environment', createdEnv || f.environment.value);
+  data.append('login_path', f.login_path.value);
+  if (nologin.checked) {
+    data.append('no_login', '1');
+  } else {
+    if (!cards.length) return;
+    data.append('accounts', collect(cards));
   }
-  const more = (f.querySelector('input[name=more_caps]').value || '')
-    .split(',').map(s => s.trim()).filter(Boolean);
-  data.append('capabilities',
-    [...f.querySelectorAll('input[name=cap]:checked')].map(c => c.value).concat(more).join(','));
-  creds.querySelectorAll('[data-field]').forEach(i => {
-    const name = i.dataset.field;
-    data.append(name === 'username' || name === 'password' ? name : 'extra_' + name, i.value);
-  });
+  go.disabled = true; go.textContent = nologin.checked ? 'Saving…' : 'Signing in to check…';
+  say(out, 'busy', nologin.checked ? 'Saving.' :
+    'Opening a browser to sign in with each account. This can take a moment.');
   try {
-    const r = await fetch('/submit', {method:'POST', body:data});
-    const j = await r.json();
-    if (j.state === 'done') {
-      out.innerHTML = '<b class="ok">Done.</b>\\n\\n' +
-        'Environment: ' + j.environment +
-        (j.alias ? '\\nAccount:     ' + j.alias : '\\nNo sign-in needed') +
-        '\\n\\nGo back to your assistant and ask it to write a test' +
-        (j.alias ? ', referring to the account as ' + j.alias + '.' : '.');
-      go.textContent = 'Saved'; creds.querySelectorAll('[data-field]').forEach(i => { i.value = ''; });
+    const j = await (await fetch(createdEnv ? '/add' : '/submit', {method: 'POST', body: data})).json();
+    const saved = showResults(cards, j.accounts);
+    if (saved.length) createdEnv = j.environment;
+    if (j.state === 'done' && nologin.checked) {
+      say(out, 'ok', tag(true, 'Done') + 'Saved ' + esc(j.environment) +
+        '. No sign-in needed.\\n\\nGo back to your assistant and ask it to write a test.');
+      go.textContent = 'Saved';
+      return;
+    }
+    const left = openCards(box).length;
+    if (j.state === 'done' && !left) {
+      say(out, 'ok', tag(true, 'Done') + esc(j.detail) + '\\n\\nApp: ' +
+        esc(j.environment) + esc(nextStep(saved)));
+      go.textContent = 'Saved';
+      go.disabled = false; go.hidden = true; addBtn.hidden = true;
+      step(4);
     } else {
-      out.innerHTML = '<b class="bad">That did not work.</b>\\n\\n' +
-        (j.detail || 'No detail.');
+      say(out, saved.length ? '' : 'bad',
+        tag(!!saved.length, saved.length ? 'Partly done' : 'That did not work') +
+        esc(j.detail || 'No detail.') +
+        (left ? '\\n\\nFix the accounts marked "Not saved" and press the button again.' : ''));
       go.disabled = false; go.textContent = 'Try again';
     }
   } catch (err) {
-    out.innerHTML = '<b class="bad">Could not reach the setup service.</b>\\n' + err;
+    say(out, 'bad', tag(false, 'Could not reach the setup service') + esc(err));
     go.disabled = false; go.textContent = 'Try again';
   }
 });
+
+// --- add accounts to an app already set up ---------------------------------
+const more = $('#more');
+if (more) {
+  const envSel = $('#more-env'), mbox = $('#more-accounts'), mout = $('#more-out'), mgo = $('#more-go');
+  const app = () => APPS.find(a => a.environment === envSel.value);
+  const fieldsFor = () => app().fields.map(n => ({
+    name: n,
+    label: (LABELS[n] || [n.replace(/_/g, ' ')])[0],
+    kind: (LABELS[n] || [null, 'password'])[1],
+  }));
+  const reset = () => {
+    const a = app();
+    $('#more-have').textContent = a.accounts.length ?
+      'Already set up: ' + a.accounts.join(', ') : 'No accounts yet.';
+    mbox.innerHTML = ''; say(mout, '', '');
+    addCard(mbox, fieldsFor(), a.formsflow);
+  };
+  envSel.addEventListener('change', reset);
+  reset();
+  $('#more-add').addEventListener('click', () => addCard(mbox, fieldsFor(), app().formsflow));
+  more.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const cards = openCards(mbox);
+    if (!cards.length) return;
+    const data = new URLSearchParams();
+    data.append('t', TOKEN);
+    data.append('environment', envSel.value);
+    data.append('accounts', collect(cards));
+    mgo.disabled = true; mgo.textContent = 'Signing in to check…';
+    say(mout, 'busy', 'Opening a browser to sign in with each account.');
+    try {
+      const j = await (await fetch('/add', {method: 'POST', body: data})).json();
+      const saved = showResults(cards, j.accounts);
+      app().accounts.push(...saved);
+      say(mout, j.state === 'done' ? 'ok' : 'bad',
+        tag(j.state === 'done', j.detail || '') + esc(nextStep(saved)));
+    } catch (err) {
+      say(mout, 'bad', tag(false, 'Could not reach the setup service') + esc(err));
+    }
+    mgo.disabled = false; mgo.textContent = 'Check these accounts and save';
+  });
+}
+}
 </script>
-</div></body></html>
+</body></html>
 """

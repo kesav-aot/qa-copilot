@@ -80,7 +80,7 @@ def test_overwrite_can_be_refused(library):
 
 
 def test_saved_yaml_is_readable_by_a_human(library):
-    body = yaml.safe_load(Path(library.save(plan())["path"]).read_text())
+    body = yaml.safe_load(Path(library.save(plan())["path"]).read_text(encoding="utf-8"))
     assert body["name"] == PLAN["name"]
     assert body["steps"][0]["action"] == "navigate"
 

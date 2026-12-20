@@ -131,7 +131,7 @@ def test_gherkin_handles_several_scenarios():
 # --- jira ------------------------------------------------------------------
 
 def test_jira_export_uses_the_issue_key_as_the_id():
-    cases = parsers.parse_jira((TESTCASES / "jira-export.json").read_text(), "jira.json")
+    cases = parsers.parse_jira((TESTCASES / "jira-export.json").read_text(encoding="utf-8"), "jira.json")
     assert [c.id for c in cases] == ["QA-4417", "QA-4418"]
     assert cases[0].tags == ["authz", "regression"]
     assert cases[0].priority == "High"

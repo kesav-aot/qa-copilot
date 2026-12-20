@@ -1,0 +1,17 @@
+version: 1
+name: Admin can view the user management page
+description: Drafted from TC-1001 (/Users/kesavgopan/qa-copilot/testcases/user-management.md)
+environment: demo
+risk: low
+tags:
+- authz
+- drafted
+- smoke
+steps:
+- action: authenticate
+  capability: manage_users
+- action: navigate
+  path: /users
+- action: assert
+  kind: text
+  expected: User Management
