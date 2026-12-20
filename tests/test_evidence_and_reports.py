@@ -71,7 +71,7 @@ async def test_a_report_is_written_after_a_run_nobody_asked_to_report(copilot):
     path = Path(info["path"])
     assert path.is_file() and path.suffix == ".html"
     assert path.parent == copilot.config.reports_path
-    html = path.read_text()
+    html = path.read_text(encoding="utf-8")
     assert "Admin can reach user management" in html
     assert html.count("data:image/jpeg;base64,") == 3
     assert "Check the page shows" in html
@@ -83,7 +83,7 @@ async def test_a_dsl_run_gets_a_report_too(copilot):
     import yaml
 
     plan = yaml.safe_load(
-        (Path(__file__).resolve().parents[1] / "examples" / "admin-can-reach-user-management.yaml").read_text()
+        (Path(__file__).resolve().parents[1] / "examples" / "admin-can-reach-user-management.yaml").read_text(encoding="utf-8")
     )
     report = await copilot.run(plan)
     assert report["status"] == "passed"
@@ -93,7 +93,7 @@ async def test_a_dsl_run_gets_a_report_too(copilot):
 async def test_a_failed_run_reports_what_went_wrong_and_what_did_not_run(copilot):
     result = await copilot.run_plain(FAILING)
     assert result["overall"] == "failed"
-    html = Path(result["html_report"]["path"]).read_text()
+    html = Path(result["html_report"]["path"]).read_text(encoding="utf-8")
     assert "Step 3 went wrong" in html
     assert "1 later step did not run" in html
     assert "Failed" in html
@@ -103,7 +103,7 @@ async def test_a_blocked_run_writes_no_report_because_nothing_ran(copilot):
     import yaml
 
     plan = yaml.safe_load(
-        (Path(__file__).resolve().parents[1] / "examples" / "disable-user.yaml").read_text()
+        (Path(__file__).resolve().parents[1] / "examples" / "disable-user.yaml").read_text(encoding="utf-8")
     )
     blocked = await copilot.run(plan)
     assert blocked["status"] == "blocked"
@@ -129,7 +129,7 @@ async def test_earlier_runs_can_be_listed_and_combined_into_one_report(copilot):
     combined = copilot.generate_report(
         [one["html_report"]["run_id"], two["html_report"]["run_id"]], "Release 4.2 sign-off"
     )
-    html = Path(combined["path"]).read_text()
+    html = Path(combined["path"]).read_text(encoding="utf-8")
     assert "Release 4.2 sign-off" in html
     assert "1 of 2 passed" in html
     assert "Admin can reach user management" in html

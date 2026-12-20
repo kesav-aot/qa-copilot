@@ -77,14 +77,14 @@ def test_several_accounts_are_added_to_an_app_that_already_exists(workspace):
     assert [r["state"] for r in results] == ["done", "done"], results
     assert [r["alias"] for r in results] == ["REVIEWER_USER", "CLIENT_USER"]
 
-    identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text())
+    identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text(encoding="utf-8"))
     reviewer = identities["identities"]["REVIEWER_USER"]
     assert reviewer["capabilities"] == ["browse", "review_tasks"]
     assert reviewer["environments"] == ["shop"]
     # Where this account lands is recorded on the account, not the app.
     assert reviewer["landing_paths"] == {"shop": "/dashboard"}
 
-    env = (workspace / ".env").read_text()
+    env = (workspace / ".env").read_text(encoding="utf-8")
     assert "QA_SECRET__SHOP__CLIENT__PASSWORD=" in env
 
 
@@ -97,9 +97,9 @@ def test_one_wrong_password_does_not_lose_the_other_accounts(workspace):
     assert [r["state"] for r in results] == ["failed", "done"]
     assert "Nothing was saved" in results[0]["detail"]
 
-    identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text())
+    identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text(encoding="utf-8"))
     assert list(identities["identities"]) == ["CLIENT_USER"]
-    assert "REVIEWER" not in (workspace / ".env").read_text()
+    assert "REVIEWER" not in (workspace / ".env").read_text(encoding="utf-8")
 
 
 def test_the_credential_only_ever_reaches_the_dotenv_file(workspace):

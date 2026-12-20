@@ -92,6 +92,13 @@ runs:
       shell: bash
       run: python -m pip install --quiet "${{ github.action_path }}"
 
+    # The browser to download is decided by the Playwright version, so that is
+    # the cache key. (hashFiles cannot reach the action's own files.)
+    - name: Which browser this needs
+      id: playwright
+      shell: bash
+      run: echo "version=$(python -c 'from importlib.metadata import version; print(version("playwright"))')" >> "$GITHUB_OUTPUT"
+
     - name: Cache the test browser
       uses: actions/cache@v4
       with:
@@ -99,7 +106,7 @@ runs:
           ~/.cache/ms-playwright
           ~/Library/Caches/ms-playwright
           ~\AppData\Local\ms-playwright
-        key: qa-copilot-playwright-${{ runner.os }}-${{ hashFiles(format('{0}/pyproject.toml', github.action_path)) }}
+        key: qa-copilot-playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
 
     - name: Install the test browser
       shell: bash

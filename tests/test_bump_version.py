@@ -25,12 +25,12 @@ def test_the_checked_in_files_agree():
 
 
 def test_a_bump_moves_every_file_and_keeps_the_rest(repo, capsys):
-    before = (repo / ".claude-plugin/marketplace.json").read_text()
+    before = (repo / ".claude-plugin/marketplace.json").read_text(encoding="utf-8")
     assert bump.main(["--set", "1.2.3"], root=repo) == 0
     assert set(bump.read_versions(repo).values()) == {"1.2.3"}
     assert bump.main(["--bump", "minor"], root=repo) == 0
     assert set(bump.read_versions(repo).values()) == {"1.3.0"}
-    after = (repo / ".claude-plugin/marketplace.json").read_text()
+    after = (repo / ".claude-plugin/marketplace.json").read_text(encoding="utf-8")
     # Only the version line changed; nothing was reformatted.
     changed = [a for a, b in zip(before.splitlines(), after.splitlines()) if a != b]
     assert len(changed) == 1 and '"version"' in changed[0]
@@ -38,7 +38,7 @@ def test_a_bump_moves_every_file_and_keeps_the_rest(repo, capsys):
 
 def test_disagreeing_files_fail_the_check(repo):
     path = repo / "pyproject.toml"
-    path.write_text(path.read_text().replace('version = "', 'version = "9', 1))
+    path.write_text(path.read_text(encoding="utf-8").replace('version = "', 'version = "9', 1))
     assert bump.main(["--check"], root=repo) == 1
 
 

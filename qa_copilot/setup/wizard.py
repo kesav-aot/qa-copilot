@@ -134,7 +134,7 @@ async def run_wizard(
 
         if not path.is_file():
             return {}
-        return (yaml.safe_load(path.read_text()) or {}).get(key) or {}
+        return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get(key) or {}
 
     if environment in _existing(environments_file, "environments"):
         _say(f"{RED}  There is already an environment called {environment!r}.{RESET}")

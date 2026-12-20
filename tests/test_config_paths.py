@@ -39,20 +39,36 @@ def test_absolute_paths_are_left_alone(elsewhere):
     assert config.artifacts_path == elsewhere / "somewhere-else"
 
 
-def test_secrets_resolve_from_an_unrelated_working_directory(elsewhere, monkeypatch):
-    """The failure this fixes: credentials silently unavailable."""
+def test_secrets_resolve_from_an_unrelated_working_directory(elsewhere, tmp_path, monkeypatch):
+    """The failure this fixes: credentials silently unavailable.
+
+    The project is built here, with its own .env, so the test does not lean
+    on a .env that happens to sit in a developer's checkout.
+    """
+    import shutil
+
     from qa_copilot.engine import QACopilot
+    from qa_copilot.secrets import env as env_secrets
+
+    project = tmp_path / "project"
+    shutil.copytree(ROOT / "config", project / "config")
+    shutil.copy(ROOT / ".env.example", project / ".env")
 
     for key in list(os.environ):
         if key.startswith("QA_SECRET__"):
             monkeypatch.delenv(key, raising=False)
-
-    copilot = QACopilot.load(ROOT / "config", elsewhere / "state")
-    identities = copilot.list_identities()
-    assert identities, "config should still load"
-    assert all(i["credentials_configured"] for i in identities), (
-        "the .env beside the config must be found from any working directory"
-    )
+    before = set(os.environ)
+    try:
+        copilot = QACopilot.load(project / "config", elsewhere / "state")
+        identities = copilot.list_identities()
+        assert identities, "config should still load"
+        assert all(i["credentials_configured"] for i in identities), (
+            "the .env beside the config must be found from any working directory"
+        )
+    finally:
+        for key in set(os.environ) - before:
+            del os.environ[key]
+            env_secrets._FROM_DOTENV.discard(key)
 
 
 def test_the_plan_library_is_found_from_an_unrelated_directory(elsewhere):

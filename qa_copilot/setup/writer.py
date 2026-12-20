@@ -150,7 +150,7 @@ def free_account_name(config_dir: Path, account: str, environment: str) -> str:
     path = config_dir / "identities.yaml"
     existing: dict[str, Any] = {}
     if path.is_file():
-        existing = (yaml.safe_load(path.read_text()) or {}).get("identities") or {}
+        existing = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("identities") or {}
 
     def alias_for(name: str) -> str:
         upper = name.upper().replace("-", "_")

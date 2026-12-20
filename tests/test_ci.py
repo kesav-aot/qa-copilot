@@ -74,7 +74,7 @@ async def test_a_failure_fails_the_job_and_everything_is_written(copilot, tmp_pa
     assert cases["Admin reaches user management"].find("failure") is None
     assert cases["Expects something that is not there"].find("failure") is not None
 
-    table = summary.read_text()
+    table = summary.read_text(encoding="utf-8")
     assert "1 failed" in table and "1 passed" in table
     assert list((tmp_path / "out").glob("*.html")), "the HTML report is kept with the build"
     no_secrets_anywhere(tmp_path, out + table)
@@ -111,7 +111,7 @@ async def test_a_test_that_passes_on_retry_is_reported_as_flaky(copilot, tmp_pat
     out = capsys.readouterr().out
     assert code == ci.EXIT_PASSED
     assert "FLAKY" in out
-    xml = (tmp_path / "out" / "junit.xml").read_text()
+    xml = (tmp_path / "out" / "junit.xml").read_text(encoding="utf-8")
     assert "FLAKY: failed, then passed on attempt 2" in xml
 
 
@@ -132,7 +132,7 @@ async def test_a_suite_runs_by_name(copilot, tmp_path, capsys):
     shutil.copytree(ROOT / "plans", copilot.config.plans_path, dirs_exist_ok=True)
     code = await ci.main(copilot, args(tmp_path, suite=["smoke"]))
     assert code == ci.EXIT_PASSED, capsys.readouterr().out
-    assert "suite smoke" in (tmp_path / "out" / "junit.xml").read_text()
+    assert "suite smoke" in (tmp_path / "out" / "junit.xml").read_text(encoding="utf-8")
 
 
 async def test_a_suite_whose_plan_is_missing_does_not_pass(copilot, tmp_path, capsys):

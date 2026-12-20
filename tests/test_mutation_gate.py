@@ -45,7 +45,7 @@ def test_the_baseline_only_ever_moves_up(tmp_path):
     baseline = tmp_path / "baseline.json"
     baseline.write_text(json.dumps({"qa_copilot/sanitize/sanitizer.py": 0.8}))
     gate.main(["--mutants", str(mutants), "--baseline", str(baseline), "--update"])
-    assert json.loads(baseline.read_text())["qa_copilot/sanitize/sanitizer.py"] == 0.8
+    assert json.loads(baseline.read_text(encoding="utf-8"))["qa_copilot/sanitize/sanitizer.py"] == 0.8
 
 
 def test_no_results_is_not_a_pass(tmp_path):

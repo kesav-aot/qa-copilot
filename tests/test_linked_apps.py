@@ -73,12 +73,12 @@ def web(workspace, demo_server):
 
 
 def test_the_first_app_records_where_it_really_signs_in(web, demo_server):
-    envs = yaml.safe_load((web / "config" / "environments.yaml").read_text())["environments"]
+    envs = yaml.safe_load((web / "config" / "environments.yaml").read_text(encoding="utf-8"))["environments"]
     assert envs["web"]["login"]["sign_in_host"] == demo_server.split("//")[1]
 
 
 def test_a_second_app_on_the_same_identity_provider_reuses_the_accounts(web, demo_server):
-    before = (web / ".env").read_text()
+    before = (web / ".env").read_text(encoding="utf-8")
     result = link_app(
         web / "config",
         app_url=demo_server,
@@ -88,14 +88,14 @@ def test_a_second_app_on_the_same_identity_provider_reuses_the_accounts(web, dem
     )
     assert result["state"] == "done", result["detail"]
     assert result["alias"] == "DESIGNER_USER"
-    assert (web / ".env").read_text() == before, "nothing secret is asked for or stored"
+    assert (web / ".env").read_text(encoding="utf-8") == before, "nothing secret is asked for or stored"
 
-    envs = yaml.safe_load((web / "config" / "environments.yaml").read_text())["environments"]
+    envs = yaml.safe_load((web / "config" / "environments.yaml").read_text(encoding="utf-8"))["environments"]
     assert envs["bpm"]["group"] == envs["web"]["group"] == "web"
-    identities = yaml.safe_load((web / "config" / "identities.yaml").read_text())["identities"]
+    identities = yaml.safe_load((web / "config" / "identities.yaml").read_text(encoding="utf-8"))["identities"]
     assert identities["DESIGNER_USER"]["environments"] == ["web", "bpm"]
 
-    settings = yaml.safe_load((web / "config" / "settings.yaml").read_text())
+    settings = yaml.safe_load((web / "config" / "settings.yaml").read_text(encoding="utf-8"))
     assert "bpm" in settings["policy"]["allowed_environments"]
 
 
@@ -112,7 +112,7 @@ def test_an_app_on_another_sign_in_host_is_refused_before_anything_is_typed(web,
     )
     assert result["state"] == "failed"
     assert "nothing was typed" in result["detail"]
-    envs = yaml.safe_load((web / "config" / "environments.yaml").read_text())["environments"]
+    envs = yaml.safe_load((web / "config" / "environments.yaml").read_text(encoding="utf-8"))["environments"]
     assert "elsewhere" not in envs
 
 

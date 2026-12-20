@@ -134,12 +134,12 @@ def test_it_writes_a_working_setup(session, workspace, demo_server):
     assert result["alias"] == "ADMIN_USER"
     assert result["environment"] == "myapp"
 
-    environments = yaml.safe_load((workspace / "config" / "environments.yaml").read_text())
+    environments = yaml.safe_load((workspace / "config" / "environments.yaml").read_text(encoding="utf-8"))
     entry = environments["environments"]["myapp"]
     assert entry["base_url"] == demo_server
     assert entry["login"]["username_target"] == {"testid": "login-username"}
 
-    identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text())
+    identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text(encoding="utf-8"))
     assert identities["identities"]["ADMIN_USER"]["capabilities"] == ["browse", "manage_users"]
 
 
@@ -252,12 +252,12 @@ async def test_the_form_works_in_a_real_browser(session, workspace, demo_server)
             assert "SHOPPER_USER" in body
             assert PASSWORD not in body and "Us3r-Demo-Pass!" not in body
 
-            identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text())
+            identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text(encoding="utf-8"))
             assert set(identities["identities"]) == {"ADMIN_USER", "SHOPPER_USER"}
         finally:
             await browser.close()
 
-    identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text())
+    identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text(encoding="utf-8"))
     assert "ADMIN_USER" in identities["identities"]
 
 
@@ -323,7 +323,7 @@ def test_filling_an_existing_account_writes_its_secrets(session, workspace, demo
     assert result["state"] == "done", result
     assert result["alias"] == "THEIR_USER"
 
-    written = (workspace / ".env").read_text()
+    written = (workspace / ".env").read_text(encoding="utf-8")
     assert "QA_SECRET__THEIRS__THEM__USERNAME" in written
     assert "QA_SECRET__THEIRS__THEM__PASSWORD" in written
 
@@ -360,7 +360,7 @@ def test_extra_fields_are_written_with_their_own_reference(
     monkeypatch.setattr(webui, "_verify_login", signs_in)
     result = fill(session, field_username=USERNAME, field_password=PASSWORD, field_pin="4821")
     assert result["state"] == "done", result
-    written = (workspace / ".env").read_text()
+    written = (workspace / ".env").read_text(encoding="utf-8")
     assert "QA_SECRET__THEIRS__THEM__PIN" in written
 
 
@@ -425,15 +425,15 @@ def test_a_three_field_form_is_set_up_end_to_end(session, workspace, demo_server
     )
     assert result["state"] == "done", result
 
-    environments = yaml.safe_load((workspace / "config" / "environments.yaml").read_text())
+    environments = yaml.safe_load((workspace / "config" / "environments.yaml").read_text(encoding="utf-8"))
     recipe = environments["environments"]["pinapp"]["login"]
     assert recipe["extra_targets"]["pin"], "the PIN's location must be recorded"
 
-    identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text())
+    identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text(encoding="utf-8"))
     assert identities["identities"]["ADMIN_USER"]["extra_refs"] == {
         "pin": "secret://pinapp/admin/pin"
     }
-    assert "QA_SECRET__PINAPP__ADMIN__PIN" in (workspace / ".env").read_text()
+    assert "QA_SECRET__PINAPP__ADMIN__PIN" in (workspace / ".env").read_text(encoding="utf-8")
 
 
 def test_a_wrong_pin_is_rejected_like_a_wrong_password(session, workspace, demo_server):
@@ -510,7 +510,7 @@ def test_a_public_site_needs_no_credentials(session, workspace):
 
     import yaml
 
-    environments = yaml.safe_load((workspace / "config" / "environments.yaml").read_text())
+    environments = yaml.safe_load((workspace / "config" / "environments.yaml").read_text(encoding="utf-8"))
     entry = environments["environments"]["public"]
     assert entry["base_url"] == "http://example.internal"
     assert "login" not in entry, "a public site has no sign-in recipe"
@@ -526,7 +526,7 @@ def test_a_public_environment_is_added_to_the_allow_list(session, workspace):
     submit(session, app_url="http://example.internal", environment="public", no_login="1")
     import yaml
 
-    policy = yaml.safe_load((workspace / "config" / "settings.yaml").read_text())["policy"]
+    policy = yaml.safe_load((workspace / "config" / "settings.yaml").read_text(encoding="utf-8"))["policy"]
     assert "public" in policy["allowed_environments"]
 
 
@@ -641,5 +641,5 @@ async def test_adding_an_account_through_the_page(session, workspace, demo_serve
         finally:
             await browser.close()
 
-    identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text())
+    identities = yaml.safe_load((workspace / "config" / "identities.yaml").read_text(encoding="utf-8"))
     assert identities["identities"]["REVIEWER_USER"]["capabilities"] == ["browse", "review_tasks"]

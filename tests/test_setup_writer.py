@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 import yaml
 
@@ -32,9 +34,10 @@ def test_secrets_are_refused_anywhere_but_a_dotenv_file(tmp_path, name):
 def test_secrets_are_allowed_in_a_dotenv_file(tmp_path, name):
     written = append_secrets(tmp_path / name, {"QA_SECRET__X": "hunter2"})
     assert written == ["QA_SECRET__X"], "the return value must not contain the value"
-    assert "hunter2" in (tmp_path / name).read_text()
+    assert "hunter2" in (tmp_path / name).read_text(encoding="utf-8")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no POSIX mode bits; the user profile's ACL applies")
 def test_a_dotenv_file_is_locked_down(tmp_path):
     path = tmp_path / ".env"
     append_secrets(path, {"QA_SECRET__X": "hunter2"})
@@ -46,7 +49,7 @@ def test_overwriting_an_existing_secret_is_refused(tmp_path):
     append_secrets(path, {"QA_SECRET__X": "one"})
     with pytest.raises(ConfigWriteError, match="already defines"):
         append_secrets(path, {"QA_SECRET__X": "two"})
-    assert "one" in path.read_text()
+    assert "one" in path.read_text(encoding="utf-8")
 
 
 # --- config files -----------------------------------------------------------
@@ -55,7 +58,7 @@ def test_comments_survive_a_write(tmp_path):
     path = tmp_path / "environments.yaml"
     path.write_text("# how to reach each environment\nenvironments:\n\n  demo:\n    base_url: http://x\n")
     append_under_key(path, "environments", "qa", {"base_url": "https://qa"})
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert "# how to reach each environment" in text
     assert set(yaml.safe_load(text)["environments"]) == {"demo", "qa"}
 
@@ -63,7 +66,7 @@ def test_comments_survive_a_write(tmp_path):
 def test_writing_to_a_file_that_does_not_exist_yet(tmp_path):
     path = tmp_path / "identities.yaml"
     append_under_key(path, "identities", "ADMIN_USER", {"capabilities": ["browse"]})
-    assert yaml.safe_load(path.read_text())["identities"]["ADMIN_USER"]["capabilities"] == ["browse"]
+    assert yaml.safe_load(path.read_text(encoding="utf-8"))["identities"]["ADMIN_USER"]["capabilities"] == ["browse"]
 
 
 def test_a_duplicate_entry_is_refused_rather_than_merged(tmp_path):
@@ -71,7 +74,7 @@ def test_a_duplicate_entry_is_refused_rather_than_merged(tmp_path):
     append_under_key(path, "environments", "qa", {"base_url": "https://one"})
     with pytest.raises(ConfigWriteError, match="already has an entry"):
         append_under_key(path, "environments", "qa", {"base_url": "https://two"})
-    assert "one" in path.read_text() and "two" not in path.read_text()
+    assert "one" in path.read_text(encoding="utf-8") and "two" not in path.read_text(encoding="utf-8")
 
 
 def test_a_nested_body_round_trips(tmp_path):
@@ -85,13 +88,13 @@ def test_a_nested_body_round_trips(tmp_path):
         },
     }
     append_under_key(path, "environments", "qa", body)
-    assert yaml.safe_load(path.read_text())["environments"]["qa"] == body
+    assert yaml.safe_load(path.read_text(encoding="utf-8"))["environments"]["qa"] == body
 
 
 def test_an_awkward_key_is_quoted_rather_than_breaking_the_file(tmp_path):
     path = tmp_path / "environments.yaml"
     append_under_key(path, "environments", "odd: name\nwith newline", {"base_url": "x"})
-    assert "odd: name\nwith newline" in yaml.safe_load(path.read_text())["environments"]
+    assert "odd: name\nwith newline" in yaml.safe_load(path.read_text(encoding="utf-8"))["environments"]
 
 
 def test_a_write_that_would_corrupt_the_file_changes_nothing(tmp_path, monkeypatch):
@@ -100,12 +103,12 @@ def test_a_write_that_would_corrupt_the_file_changes_nothing(tmp_path, monkeypat
 
     path = tmp_path / "environments.yaml"
     path.write_text("environments:\n  demo:\n    base_url: http://x\n")
-    before = path.read_text()
+    before = path.read_text(encoding="utf-8")
 
     monkeypatch.setattr(writer.yaml, "safe_dump", lambda *a, **k: "qa: [unclosed\n")
     with pytest.raises(ConfigWriteError, match="invalid YAML"):
         append_under_key(path, "environments", "qa", {"base_url": "x"})
-    assert path.read_text() == before
+    assert path.read_text(encoding="utf-8") == before
 
 
 # --- the policy allow-list --------------------------------------------------
@@ -114,7 +117,7 @@ def test_a_new_environment_is_added_to_the_allow_list(tmp_path):
     path = tmp_path / "settings.yaml"
     path.write_text("policy:\n  allowed_environments: [demo]\n  max_steps: 100\n")
     assert allow_environment(path, "qa")
-    data = yaml.safe_load(path.read_text())
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert data["policy"]["allowed_environments"] == ["demo", "qa"]
     assert data["policy"]["max_steps"] == 100, "the rest of the policy must be untouched"
 
@@ -148,10 +151,10 @@ def test_an_empty_inline_mapping_can_be_appended_to(tmp_path):
     append_under_key(path, "environments", "local", {"base_url": "http://localhost:3000"})
     append_under_key(path, "environments", "staging", {"base_url": "https://staging.example"})
 
-    loaded = yaml.safe_load(path.read_text())["environments"]
+    loaded = yaml.safe_load(path.read_text(encoding="utf-8"))["environments"]
     assert list(loaded) == ["local", "staging"]
     assert loaded["local"]["base_url"] == "http://localhost:3000"
-    assert "# a comment" in path.read_text(), "the rest of the file must survive"
+    assert "# a comment" in path.read_text(encoding="utf-8"), "the rest of the file must survive"
 
 
 def test_an_empty_inline_list_is_handled_the_same_way(tmp_path):
@@ -160,7 +163,7 @@ def test_an_empty_inline_list_is_handled_the_same_way(tmp_path):
     path = tmp_path / "suites.yaml"
     path.write_text("suites: []\n")
     append_under_key(path, "suites", "smoke", {"plans": ["a"]})
-    assert list(yaml.safe_load(path.read_text())["suites"]) == ["smoke"]
+    assert list(yaml.safe_load(path.read_text(encoding="utf-8"))["suites"]) == ["smoke"]
 
 
 def test_a_key_with_real_entries_is_untouched(tmp_path):
@@ -170,6 +173,6 @@ def test_a_key_with_real_entries_is_untouched(tmp_path):
     path = tmp_path / "environments.yaml"
     path.write_text("environments:\n  demo:\n    base_url: http://x\n")
     append_under_key(path, "environments", "local", {"base_url": "http://y"})
-    loaded = yaml.safe_load(path.read_text())["environments"]
+    loaded = yaml.safe_load(path.read_text(encoding="utf-8"))["environments"]
     assert list(loaded) == ["demo", "local"]
     assert loaded["demo"]["base_url"] == "http://x"

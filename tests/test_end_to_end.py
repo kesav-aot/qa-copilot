@@ -13,7 +13,7 @@ SECRETS = ["Adm1n-Demo-Pass!", "Us3r-Demo-Pass!", "admin@qa.local", "user@qa.loc
 
 
 def load_example(name: str) -> dict:
-    return yaml.safe_load((ROOT / "examples" / name).read_text())
+    return yaml.safe_load((ROOT / "examples" / name).read_text(encoding="utf-8"))
 
 
 def assert_no_secrets(payload) -> None:

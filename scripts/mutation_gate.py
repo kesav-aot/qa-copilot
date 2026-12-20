@@ -91,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
         print("no mutation results found - run `mutmut run` first", file=sys.stderr)
         return 2
     baseline_path = Path(args.baseline)
-    baseline = json.loads(baseline_path.read_text()) if baseline_path.is_file() else {}
+    baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.is_file() else {}
 
     if args.update:
         # Only ever up: a module's floor never drops by recording a worse run.

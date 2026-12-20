@@ -152,7 +152,7 @@ def test_the_documented_tool_count_matches_reality():
              if n != actual}
 
     for name in ("README.md", "docs/CONNECT.md", "docs/MANUAL-TESTING.md"):
-        text = (root / name).read_text()
+        text = (root / name).read_text(encoding="utf-8")
         current = {14: "fourteen", 17: "seventeen", 19: "nineteen", 20: "twenty",
                    24: "twenty-four", 25: "twenty-five", 26: "twenty-six"}[actual]
         assert f"{actual} tools" in text or f"{current} MCP tools" in text, (

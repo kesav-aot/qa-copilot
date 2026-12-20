@@ -22,6 +22,12 @@ from pathlib import Path
 
 import yaml
 
+# A Windows pipe defaults to the ANSI code page, which cannot print this
+# script's arrows and dashes. Say it in UTF-8 instead of crashing.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -56,6 +62,16 @@ async def call(session: ClientSession, tool: str, **args) -> dict:
         return {"raw": text}
 
 
+def _tool(name: str) -> str:
+    """The command installed beside this Python: a venv here, the runner's in CI."""
+    import shutil
+
+    found = shutil.which(name, path=str(Path(sys.executable).parent)) or shutil.which(name)
+    if not found:
+        raise SystemExit(f"{name} is not installed. Run: python -m pip install -e '.[dev,demo]'")
+    return found
+
+
 async def main() -> int:
     env = {
         **os.environ,
@@ -78,7 +94,7 @@ async def main() -> int:
     shutil.rmtree(ROOT / ".qa-copilot" / "approvals", ignore_errors=True)
 
     params = StdioServerParameters(
-        command=str(ROOT / ".venv" / "bin" / "qa-copilot-mcp"), args=[], env=env
+        command=_tool("qa-copilot-mcp"), args=[], env=env
     )
 
     try:
@@ -94,7 +110,7 @@ async def main() -> int:
 
                 heading("2. a read-only plan, validated then run")
                 plan = yaml.safe_load(
-                    (ROOT / "examples" / "admin-can-reach-user-management.yaml").read_text()
+                    (ROOT / "examples" / "admin-can-reach-user-management.yaml").read_text(encoding="utf-8")
                 )
                 await call(session, "validate_test_plan", plan=plan)
                 report = await call(session, "run_test_plan", plan=plan)
@@ -102,14 +118,14 @@ async def main() -> int:
                       f"{report.get('status')}{RESET}")
 
                 heading("3. a destructive plan hits the approval gate")
-                risky = yaml.safe_load((ROOT / "examples" / "disable-user.yaml").read_text())
+                risky = yaml.safe_load((ROOT / "examples" / "disable-user.yaml").read_text(encoding="utf-8"))
                 blocked = await call(session, "run_test_plan", plan=risky)
                 print(f"\nverdict: {blocked.get('status')} — {blocked.get('reason')}")
 
                 heading("4. a human approves out of band, then it runs")
                 fp = fingerprint(TestPlan.model_validate(risky))
                 subprocess.run(
-                    [str(ROOT / ".venv" / "bin" / "qa-copilot"), "approve", fp,
+                    [_tool("qa-copilot"), "approve", fp,
                      "--approver", "qa-lead", "--note", "reviewed in demo"],
                     cwd=ROOT, env=env, check=True, stdout=subprocess.DEVNULL,
                 )

@@ -135,7 +135,7 @@ def to_plain_english(plan: dict[str, Any], todos: list[str] | None = None) -> st
         lines.append("")
         lines.append("// Before you rely on this test, please check:")
         for todo in todos:
-            lines.append(f"//   - {re.sub(r'\\s+', ' ', todo)}")
+            lines.append("//   - " + re.sub(r"\s+", " ", todo))
     if unwritable:
         lines.append("")
         lines.append(
