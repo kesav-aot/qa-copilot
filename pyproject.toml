@@ -9,7 +9,7 @@ description = "Secret-blind AI QA agent: the model plans, a trusted layer holds 
 requires-python = ">=3.11"
 dependencies = [
     "mcp>=1.2",
-    "pydantic>=2.7",
+    "pydantic>=2.14.4",
     "pyyaml>=6.0",
     "httpx>=0.27",
     "playwright>=1.44",
