@@ -70,7 +70,7 @@ jobs:
     steps:
       # The commit the gates tested. If main has moved on since, the push
       # below is refused as not a fast-forward and nothing is published.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha }}
           fetch-depth: 0
