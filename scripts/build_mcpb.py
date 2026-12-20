@@ -27,6 +27,9 @@ DIST = ROOT / "dist"
 
 # Copied into the bundle as the starting workspace. The demo environment means a
 # freshly installed extension has something that works before it is configured.
+# Files that must run on a Mac or Linux once unzipped.
+EXECUTABLE = {"bin/qa-copilot-launch"}
+
 CONFIG_DEFAULTS = ["environments.yaml", "identities.yaml", "settings.yaml", "suites.yaml"]
 
 # Anything matching these never belongs in a distributed artifact.
@@ -99,11 +102,13 @@ def build() -> Path:
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
         for path in sorted(stage.rglob("*")):
             if path.is_file():
-                info = zipfile.ZipInfo(str(path.relative_to(stage)))
+                name = path.relative_to(stage).as_posix()
+                info = zipfile.ZipInfo(name)
                 info.compress_type = zipfile.ZIP_DEFLATED
-                # Preserve the executable bit; a launcher that arrives without
-                # it fails at install time with a bare "permission denied".
-                mode = path.stat().st_mode & 0o777
+                # Set the modes rather than copy them: Windows has no executable
+                # bit, and a launcher that arrives without one fails at install
+                # time with a bare "permission denied" on a Mac or Linux.
+                mode = 0o755 if name in EXECUTABLE else 0o644
                 info.external_attr = (mode | 0o100000) << 16
                 zf.writestr(info, path.read_bytes())
 
