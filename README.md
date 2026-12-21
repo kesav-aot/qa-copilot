@@ -546,3 +546,7 @@ merge.
 Not yet built: the test-data broker (creating and reserving fixtures on demand),
 non-Playwright adapters, and live Jira/TestRail/Zephyr connectors — ingestion is
 file-based for now.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
