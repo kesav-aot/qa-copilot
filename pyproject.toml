@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +7,8 @@ name = "qa-copilot"
 version = "0.4.1"
 description = "Secret-blind AI QA agent: the model plans, a trusted layer holds the credentials"
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "mcp>=1.2",
     "pydantic>=2.7",
